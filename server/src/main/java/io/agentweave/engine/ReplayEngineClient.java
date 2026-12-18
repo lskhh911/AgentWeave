@@ -1,0 +1,109 @@
+package io.agentweave.engine;
+
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+
+public class ReplayEngineClient implements EngineClient {
+
+    private final Path fixtureFile;
+    private final ObjectMapper objectMapper;
+
+    public ReplayEngineClient(Path fixtureFile, ObjectMapper objectMapper) {
+        this.fixtureFile = fixtureFile;
+        this.objectMapper = objectMapper;
+    }
+
+    @Override
+    public TaskResult execute(TaskRequest request, Consumer<EngineEvent> onProgress) {
+        try (BufferedReader reader = Files.newBufferedReader(fixtureFile, StandardCharsets.UTF_8)) {
+            List<String> lines = reader.lines().filter(line -> !line.isBlank()).toList();
+            return parseLines(lines, onProgress);
+        } catch (IOException e) {
+            throw new EngineProtocolException("读取回放文件失败: " + fixtureFile, e);
+        }
+    }
+
+    // 单独抽成包可见或 public 方法，方便单元测试直接喂字符串列表测故障！
+    public TaskResult parseLines(List<String> lines, Consumer<EngineEvent> onProgress) {
+        Map<Long, Map<String, Object>> seenBySeq = new HashMap<>();
+        long expectedSeq = 1L;
+        TaskResult finalResult = null;
+
+        for (String line : lines) {
+            if (line == null || line.isBlank()) continue;
+
+            final Map<String, Object> rawMap;
+            final EngineEvent parsed;
+            try {
+                rawMap = objectMapper.readValue(line, new TypeReference<>() {});
+                parsed = objectMapper.convertValue(rawMap, EngineEvent.class);
+            } catch (Exception e) {
+                throw new EngineProtocolException("非法 NDJSON 行: " + line, e);
+            }
+
+            if (parsed.seq() <= 0 || parsed.type() == null || parsed.type().isBlank()) {
+                throw new EngineProtocolException("事件缺少合法 seq 或 type: " + line);
+            }
+
+            // 铁律 1：检查序号去重与冲突
+            if (seenBySeq.containsKey(parsed.seq())) {
+                Map<String, Object> previous = seenBySeq.get(parsed.seq());
+                if (previous.equals(rawMap)) {
+                    continue; // 完全相同的重复行，幂等忽略
+                }
+                throw new EngineProtocolException("协议冲突：相同 seq=" + parsed.seq() + " 但内容不一致");
+            }
+
+            if (parsed.seq() != expectedSeq) {
+                throw new EngineProtocolException("事件序号不连续：期望 " + expectedSeq + "，实际 " + parsed.seq());
+            }
+            seenBySeq.put(parsed.seq(), rawMap);
+            expectedSeq++;
+
+            // 铁律 2：终态唯一，且根据契约决定回调与结果封装
+            EngineEvent event = new EngineEvent(
+                    parsed.seq(), parsed.type(), parsed.round(), parsed.step(),
+                    parsed.model(), parsed.tool(), parsed.output(), parsed.answer(),
+                    parsed.reason(), parsed.failures(), parsed.evidenceRound(), rawMap
+            );
+
+            if (finalResult != null) {
+                throw new EngineProtocolException("终态事件之后不允许再出现新事件，seq=" + event.seq());
+            }
+
+            if (event.isTerminal()) {
+                finalResult = toTaskResult(event);
+            } else {
+                onProgress.accept(event);
+            }
+        }
+
+        // 铁律 3：流关闭时必须已经收到合法终态
+        if (finalResult == null) {
+            throw new EngineProtocolException("执行流已结束但未收到终态事件（疑似引擎中断）");
+        }
+        return finalResult;
+    }
+
+    private TaskResult toTaskResult(EngineEvent event) {
+        return switch (event.type()) {
+            case "completed" -> new TaskResult(
+                    TaskResult.Outcome.COMPLETED, event.answer(), null, event.evidenceRound(), event);
+            case "abstained" -> new TaskResult(
+                    TaskResult.Outcome.ABSTAINED, null, event.reason(), null, event);
+            case "failed" -> new TaskResult(
+                    TaskResult.Outcome.FAILED, null, event.reason(), null, event);
+            default -> throw new EngineProtocolException("未知终态类型: " + event.type());
+        };
+    }
+}

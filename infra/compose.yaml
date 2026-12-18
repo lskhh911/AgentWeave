@@ -1,0 +1,29 @@
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_DATABASE: agentweave
+      MYSQL_USER: aw
+      MYSQL_PASSWORD: ${AW_DB_PASSWORD:?set AW_DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${AW_ROOT_PASSWORD:?set AW_ROOT_PASSWORD}
+    ports:
+      - "127.0.0.1:13306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+  redis:
+    image: redis:7.2-alpine
+    ports:
+      - "127.0.0.1:16379:6379"
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: aw
+      RABBITMQ_DEFAULT_PASS: ${AW_MQ_PASSWORD:?set AW_MQ_PASSWORD}
+    ports:
+      - "127.0.0.1:15673:5672"
+      - "127.0.0.1:15674:15672"
+    volumes:
+      - mq_data:/var/lib/rabbitmq
+volumes:
+  mysql_data:
+  mq_data:

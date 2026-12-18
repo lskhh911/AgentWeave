@@ -1,0 +1,5 @@
+{"seq":1,"type":"delegated","round":1,"model":"model_1","tool":"sum"}
+{"seq":2,"type":"format_breaker","round":1,"model":"model_1","failures":2}
+{"seq":3,"type":"delegated","round":2,"model":"model_2","tool":"sum"}
+{"seq":4,"type":"tool_finished","round":2,"step":1,"output":"50"}
+{"seq":5,"type":"completed","round":3,"answer":"这三项合计 50。","evidenceRound":2}

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "taskId": "901",
+  "leaseVersion": 2,
+  "mode": "CHAT",
+  "question": "这三笔费用一共多少？",
+  "history": [
+    {"role": "user", "content": "费用分别是 12、18、20。"},
+    {"role": "assistant", "content": "已记下三笔费用。"}
+  ],
+  "attachments": [],
+  "profileId": "demo-v1",
+  "strategyId": "chat-v1",
+  "allowedTools": ["sum"],
+  "maxRounds": 4,
+  "maxSteps": 8,
+  "timeoutSec": 120
+}

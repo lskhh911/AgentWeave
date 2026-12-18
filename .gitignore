@@ -1,0 +1,11 @@
+.idea/
+target/
+.env
+.env.*
+!.env.example
+application-local.yml
+*.log
+*.pem
+private-data/
+runtime/
+models/
