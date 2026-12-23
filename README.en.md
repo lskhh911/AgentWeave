@@ -241,7 +241,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8080/api/v1/sessions' -Method Post `
 
 - [x] **M0 · Contracts & Replay Engine**: Cross-service schemas, `ReplayEngineClient`, and unit tests for truncated streams & sequence conflicts
 - [x] **M1 · Core Schema & Dual Ingress**: Flyway `V1` (10 tables), `IdempotencyService`, and atomic task creation for Chat & Benchmark
-- [ ] **M2 · Reliable Dispatch & Scoring**: `OutboxPublisher`, manual-ACK RabbitMQ consumer, `ResultWriter` fencing checks, and strict scoring
+- [x] **M2 · Reliable Dispatch & Scoring**: `OutboxPublisher`, manual-ACK RabbitMQ consumer, `ResultWriter` fencing checks, and strict scoring
 - [ ] **M3 · Live Event Stream & Memory**: Cursor-based SSE (`Last-Event-ID`), versioned Redis context cache, and inspection web UI
 - [ ] **M4 · Multi-Worker Concurrency**: `V2` shared slots, `LeaseReaper` failover, stale-write rejection, and Redis Lua rate limiting
 - [ ] **M5 · Provider Guard & Self-Healing**: `V3` 5-hour quota cooldown persistence, injected-clock tests, and single-leader recovery probing

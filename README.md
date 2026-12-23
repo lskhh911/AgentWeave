@@ -242,7 +242,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8080/api/v1/sessions' -Method Post `
 
 - [x] **M0 · 协议契约与离线引擎**：定义跨语言执行模型，实现 `ReplayEngineClient` 及流截断、序号冲突单元测试
 - [x] **M1 · 核心存储与双入口建单**：Flyway `V1` 十张表迁移、`IdempotencyService` 幂等控制、Chat 与 Benchmark 提交落库
-- [ ] **M2 · 可靠异步派发与闭环评分**：`OutboxPublisher`、RabbitMQ 手动确认消费、`ResultWriter` 终态事务与严格匹配评分
+- [x] **M2 · 可靠异步派发与闭环评分**：`OutboxPublisher`、RabbitMQ 手动确认消费、`ResultWriter` 终态事务与严格匹配评分
 - [ ] **M3 · 实时事件流与会话记忆**：SSE `Last-Event-ID` 断点续传、Redis 版本化上下文缓存与前端联调页
 - [ ] **M4 · 多实例并发与防脑裂**：`V2` 共享槽位、`LeaseReaper` 过期接管、迟到回写拦截与 Redis Lua 跨实例限流
 - [ ] **M5 · 外部故障保护与自愈**：`V3` `ProviderGuard` 配额冷却持久化、Clock 注入推进测试与到期自动探测恢复

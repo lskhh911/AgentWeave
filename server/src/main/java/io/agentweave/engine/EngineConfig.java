@@ -14,9 +14,9 @@ public class EngineConfig {
     @Bean
     @ConditionalOnProperty(name = "agentweave.engine.mode", havingValue = "replay", matchIfMissing = true)
     public EngineClient replayEngineClient(
-            @Value("${agentweave.engine.replay-fixture:../fixtures/sum-ok.ndjson}") String fixturePath
+            @Value("${agentweave.engine.replay-fixture:../fixtures/sum-ok.ndjson}") String chatFixture,
+            @Value("${agentweave.engine.replay-benchmark-fixture:../fixtures/sum-benchmark.ndjson}") String benchFixture
     ) {
-        // 使用独立的 ObjectMapper 解析引擎 NDJSON 事件
-        return new ReplayEngineClient(Path.of(fixturePath), new ObjectMapper());
+        return new ReplayEngineClient(Path.of(chatFixture), Path.of(benchFixture), new ObjectMapper());
     }
 }

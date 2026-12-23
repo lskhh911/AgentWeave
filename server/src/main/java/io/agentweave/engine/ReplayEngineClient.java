@@ -16,20 +16,30 @@ import java.util.function.Consumer;
 public class ReplayEngineClient implements EngineClient {
 
     private final Path fixtureFile;
+    private final Path benchmarkFixtureFile;
     private final ObjectMapper objectMapper;
 
+
     public ReplayEngineClient(Path fixtureFile, ObjectMapper objectMapper) {
-        this.fixtureFile = fixtureFile;
+        this(fixtureFile, fixtureFile, objectMapper);
+    }
+
+    public ReplayEngineClient(Path chatFixtureFile, Path benchmarkFixtureFile, ObjectMapper objectMapper) {
+        this.fixtureFile = chatFixtureFile;
+        this.benchmarkFixtureFile = benchmarkFixtureFile;
         this.objectMapper = objectMapper;
     }
 
     @Override
     public TaskResult execute(TaskRequest request, Consumer<EngineEvent> onProgress) {
-        try (BufferedReader reader = Files.newBufferedReader(fixtureFile, StandardCharsets.UTF_8)) {
+        Path target = (request != null && "BENCHMARK".equals(request.mode()) && Files.exists(benchmarkFixtureFile))
+                ? benchmarkFixtureFile
+                : fixtureFile;
+        try (BufferedReader reader = Files.newBufferedReader(target, StandardCharsets.UTF_8)) {
             List<String> lines = reader.lines().filter(line -> !line.isBlank()).toList();
             return parseLines(lines, onProgress);
         } catch (IOException e) {
-            throw new EngineProtocolException("读取回放文件失败: " + fixtureFile, e);
+            throw new EngineProtocolException("读取回放文件失败: " + target, e);
         }
     }
 
@@ -106,4 +116,6 @@ public class ReplayEngineClient implements EngineClient {
             default -> throw new EngineProtocolException("未知终态类型: " + event.type());
         };
     }
+
+
 }
