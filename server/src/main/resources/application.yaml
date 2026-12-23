@@ -1,3 +1,39 @@
+server:
+  address: 127.0.0.1
+  port: 8080
 spring:
-  application:
-    name: server
+  datasource:
+    url: jdbc:mysql://127.0.0.1:13306/agentweave?connectionTimeZone=UTC
+    username: aw
+    password: ${AW_DB_PASSWORD}
+    hikari:
+      connection-init-sql: "SET time_zone = '+00:00'"
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 16379
+  rabbitmq:
+    host: 127.0.0.1
+    port: 15673
+    username: aw
+    password: ${AW_MQ_PASSWORD}
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+    listener:
+      simple:
+        acknowledge-mode: manual
+        prefetch: 1
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+agentweave:
+  engine:
+    mode: replay
+    replay-fixture: ../fixtures/sum-ok.ndjson
+    base-url: http://127.0.0.1:8001
+  datasets:
+    demo-sum-v1: ../fixtures/demo-sum-v1.jsonl
