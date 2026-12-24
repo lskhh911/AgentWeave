@@ -8,6 +8,7 @@ import io.agentweave.engine.TaskRequest;
 import io.agentweave.engine.TaskResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -23,13 +24,19 @@ public class ResultWriter {
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate txTemplate;
+    private final int leaseDurationSec;
     private final ObjectMapper objectMapper = JsonMapper.builder()
             .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
             .build();
 
-    public ResultWriter(JdbcTemplate jdbc, TransactionTemplate txTemplate) {
+    public ResultWriter(
+            JdbcTemplate jdbc,
+            TransactionTemplate txTemplate,
+            @Value("${agentweave.lease.duration-sec:90}") int leaseDurationSec
+    ) {
         this.jdbc = jdbc;
         this.txTemplate = txTemplate;
+        this.leaseDurationSec = leaseDurationSec;
     }
 
     public record ClaimedTask(
@@ -47,7 +54,6 @@ public class ResultWriter {
         }
     }
 
-    // 用于反序列化 aw_task.input_json
     private record StoredTaskInput(
             String question,
             List<TaskRequest.MessageItem> history,
@@ -60,90 +66,135 @@ public class ResultWriter {
             Integer timeoutSec
     ) {}
 
-    private record TaskHeader(long id, String mode, Long sessionId, Long runId, String inputJson) {}
+    private record TaskHeader(
+            long id, String mode, Long sessionId, Long runId,
+            String state, int dispatchNo, boolean due, String inputJson
+    ) {}
 
     /**
-     * 第 4 幕（短事务 claim）：锁父表 -> 条件更新 aw_task (RUNNING, lease_version+1) -> 插入 aw_attempt
-     * 若已被领走、已完成或派发版本过期，返回 null（调用方直接幂等 ACK）。
+     * 短事务 claim：锁父表 -> 锁任务表 -> 申请全局槽与批次槽（不足则转 RETRY_WAIT 退避）-> 递增 lease_version 并写 aw_attempt
      */
     public ClaimedTask tryClaim(long taskId, int dispatchNo, String workerId) {
         return txTemplate.execute(status -> {
-            var headers = jdbc.query("""
-                    SELECT id, mode, session_id, run_id, input_json
-                    FROM aw_task
-                    WHERE id = ?
-                    """,
-                    (rs, i) -> new TaskHeader(
-                            rs.getLong("id"),
-                            rs.getString("mode"),
-                            (Long) rs.getObject("session_id"),
-                            (Long) rs.getObject("run_id"),
-                            rs.getString("input_json")),
+            var modes = jdbc.query(
+                    "SELECT mode, session_id, run_id FROM aw_task WHERE id = ?",
+                    (rs, i) -> new Object[]{rs.getString("mode"), (Long) rs.getObject("session_id"), (Long) rs.getObject("run_id")},
                     taskId);
+            if (modes.isEmpty()) return null;
 
-            if (headers.isEmpty()) {
-                log.warn("收到不存在的 taskId={}, 直接忽略", taskId);
-                return null;
-            }
-            TaskHeader h = headers.getFirst();
+            String preMode = (String) modes.getFirst()[0];
+            Long preSessionId = (Long) modes.getFirst()[1];
+            Long preRunId = (Long) modes.getFirst()[2];
 
-            // 1. 严格按“先父表 -> 后任务表”顺序加行锁防死锁
-            if ("CHAT".equals(h.mode())) {
-                jdbc.queryForList("SELECT id FROM aw_session WHERE id = ? FOR UPDATE", h.sessionId());
+            // 1. 严格先锁父表
+            if ("CHAT".equals(preMode)) {
+                jdbc.queryForList("SELECT id FROM aw_session WHERE id = ? FOR UPDATE", preSessionId);
             } else {
-                var runStates = jdbc.queryForList(
-                        "SELECT state FROM aw_run WHERE id = ? FOR UPDATE", String.class, h.runId());
+                var runStates = jdbc.queryForList("SELECT state FROM aw_run WHERE id = ? FOR UPDATE", String.class, preRunId);
                 if (runStates.isEmpty() || !"ACTIVE".equals(runStates.getFirst())) {
-                    // 批次已暂停或取消，暂不执行
                     return null;
                 }
             }
 
-            // 2. 条件抢占任务并递增租约版本号（Fencing Token）
-            int updated = jdbc.update("""
+            // 2. 再锁任务行并核验派发号与状态
+            var headers = jdbc.query("""
+                    SELECT id, mode, session_id, run_id, state, dispatch_no,
+                           (next_at <= UTC_TIMESTAMP(3)) AS is_due, input_json
+                    FROM aw_task
+                    WHERE id = ?
+                    FOR UPDATE
+                    """,
+                    (rs, i) -> new TaskHeader(
+                            rs.getLong("id"), rs.getString("mode"),
+                            (Long) rs.getObject("session_id"), (Long) rs.getObject("run_id"),
+                            rs.getString("state"), rs.getInt("dispatch_no"),
+                            rs.getBoolean("is_due"), rs.getString("input_json")),
+                    taskId);
+
+            if (headers.isEmpty()) return null;
+            TaskHeader h = headers.getFirst();
+            if (!"PENDING".equals(h.state()) || h.dispatchNo() != dispatchNo || !h.due()) {
+                log.info("任务不可领取（已完成/执行中/旧派发号），幂等跳过: taskId={}, dispatchNo={}", taskId, dispatchNo);
+                return null;
+            }
+
+            // 3. 按固定顺序检查共享并发槽位：先全局槽，再批次槽
+            String globalScope = "CHAT".equals(h.mode()) ? "CHAT:GLOBAL" : "BENCHMARK:GLOBAL";
+            Integer globalSlot = findFreeSlotForUpdate(globalScope);
+            Integer runSlot = null;
+            if ("BENCHMARK".equals(h.mode())) {
+                runSlot = findFreeSlotForUpdate("RUN:" + h.runId());
+            }
+
+            boolean slotsAvailable = (globalSlot != null) && (!"BENCHMARK".equals(h.mode()) || runSlot != null);
+            if (!slotsAvailable) {
+                // 槽位已满：持久化为 RETRY_WAIT 延迟 2 秒等待空槽，然后让消费者安全 ACK，绝不在 MQ 死循环！
+                jdbc.update("""
+                        UPDATE aw_task
+                        SET state = 'RETRY_WAIT',
+                            next_at = TIMESTAMPADD(SECOND, 2, UTC_TIMESTAMP(3))
+                        WHERE id = ?
+                        """, taskId);
+                log.info("并发槽位已满，任务转入持久化等待队列 RETRY_WAIT: taskId={}", taskId);
+                return null;
+            }
+
+            // 4. 槽位充足：递增 lease_version，绑定槽位，写入 aw_attempt
+            jdbc.update("""
                     UPDATE aw_task
                     SET state = 'RUNNING',
                         lease_version = lease_version + 1,
                         lease_owner = ?,
-                        lease_until = UTC_TIMESTAMP(3) + INTERVAL 90 SECOND
+                        lease_until = TIMESTAMPADD(SECOND, ?, UTC_TIMESTAMP(3))
                     WHERE id = ?
-                      AND dispatch_no = ?
-                      AND state = 'PENDING'
-                      AND next_at <= UTC_TIMESTAMP(3)
-                    """, workerId, taskId, dispatchNo);
-
-            if (updated == 0) {
-                log.info("任务不可领取（可能已完成/执行中/旧派发号），幂等跳过: taskId={}, dispatchNo={}", taskId, dispatchNo);
-                return null;
-            }
+                    """, workerId, leaseDurationSec, taskId);
 
             Long newLeaseVersion = jdbc.queryForObject(
                     "SELECT lease_version FROM aw_task WHERE id = ?", Long.class, taskId);
 
-            // 3. 记录本次执行尝试 aw_attempt
+            bindSlot(globalScope, globalSlot, taskId, newLeaseVersion);
+            if ("BENCHMARK".equals(h.mode())) {
+                bindSlot("RUN:" + h.runId(), runSlot, taskId, newLeaseVersion);
+            }
+
             jdbc.update("""
                     INSERT INTO aw_attempt (task_id, lease_version, worker_id, state)
                     VALUES (?, ?, ?, 'RUNNING')
                     """, taskId, newLeaseVersion, workerId);
 
-            TaskRequest req = buildEngineRequest(h, newLeaseVersion);
-            return new ClaimedTask(taskId, h.mode(), h.sessionId(), h.runId(), newLeaseVersion, req);
+            return new ClaimedTask(taskId, h.mode(), h.sessionId(), h.runId(), newLeaseVersion, buildEngineRequest(h, newLeaseVersion));
         });
     }
 
     /**
-     * 第 5 幕（短事务 appendEvent）：核对有效租约 -> 幂等去重 -> 递增 last_event -> 写入 aw_event
+     * 独立线程定时心跳续租：必须匹配 taskId、RUNNING、owner、leaseVersion 且旧租约尚未过期
      */
+    public boolean renewLease(ClaimedTask claimed, String workerId) {
+        int updated = jdbc.update("""
+                UPDATE aw_task
+                SET lease_until = TIMESTAMPADD(SECOND, ?, UTC_TIMESTAMP(3))
+                WHERE id = ?
+                  AND state = 'RUNNING'
+                  AND lease_version = ?
+                  AND lease_owner = ?
+                  AND lease_until > UTC_TIMESTAMP(3)
+                """, leaseDurationSec, claimed.taskId(), claimed.leaseVersion(), workerId);
+        if (updated > 0) {
+            log.debug("租约续期成功: taskId={}, v={}, worker={}", claimed.taskId(), claimed.leaseVersion(), workerId);
+            return true;
+        }
+        log.warn("租约续期失败（已过期或被取消/接管）: taskId={}, v={}, worker={}",
+                claimed.taskId(), claimed.leaseVersion(), workerId);
+        return false;
+    }
+
     public void appendEvent(ClaimedTask claimed, String workerId, EngineEvent event) {
         txTemplate.executeWithoutResult(status -> {
-            // 检查同一次租约内是否已存过该 engine_seq
             var existing = jdbc.queryForList("""
                     SELECT payload FROM aw_event
                     WHERE task_id = ? AND lease_version = ? AND engine_seq = ?
                     """, String.class, claimed.taskId(), claimed.leaseVersion(), event.seq());
-            if (!existing.isEmpty()) {
-                return; // 已存在则幂等跳过
-            }
+            if (!existing.isEmpty()) return;
 
             int touched = jdbc.update("""
                     UPDATE aw_task
@@ -159,33 +210,23 @@ public class ResultWriter {
                 throw new LeaseLostException("租约已失效或被接管，中止写入事件: taskId=" + claimed.taskId());
             }
 
-            Long eventNo = jdbc.queryForObject(
-                    "SELECT last_event FROM aw_task WHERE id = ?", Long.class, claimed.taskId());
-
+            Long eventNo = jdbc.queryForObject("SELECT last_event FROM aw_task WHERE id = ?", Long.class, claimed.taskId());
             jdbc.update("""
                     INSERT INTO aw_event (task_id, event_no, lease_version, engine_seq, kind, payload)
                     VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    claimed.taskId(), eventNo, claimed.leaseVersion(),
-                    event.seq(), event.type(), toJson(event.raw()));
+                    """, claimed.taskId(), eventNo, claimed.leaseVersion(), event.seq(), event.type(), toJson(event.raw()));
         });
     }
 
-    /**
-     * 第 6 幕（短事务 finish）：锁父表 -> 核验租约更新终态 -> 关闭 attempt -> 写 aw_result 与终态事件 -> Chat/Benchmark 分支收尾
-     */
     public boolean finish(ClaimedTask claimed, String workerId, TaskResult result) {
         return Boolean.TRUE.equals(txTemplate.execute(status -> {
-            // 1. 同样先锁父表
             if ("CHAT".equals(claimed.mode())) {
                 jdbc.queryForList("SELECT id FROM aw_session WHERE id = ? FOR UPDATE", claimed.sessionId());
             } else {
                 jdbc.queryForList("SELECT id FROM aw_run WHERE id = ? FOR UPDATE", claimed.runId());
             }
 
-            String targetState = result.outcome().name(); // COMPLETED / ABSTAINED / FAILED
-
-            // 2. 凭 lease_version 令牌交卷！旧 Worker 迟到写入在此处返回 0 被一刀拦截！
+            String targetState = result.outcome().name();
             int updated = jdbc.update("""
                     UPDATE aw_task
                     SET state = ?,
@@ -205,17 +246,17 @@ public class ResultWriter {
                 return false;
             }
 
-            Long finalEventNo = jdbc.queryForObject(
-                    "SELECT last_event FROM aw_task WHERE id = ?", Long.class, claimed.taskId());
+            // 仅释放属于当前 taskId + leaseVersion 的槽位，绝不误释放新接管者的槽位！
+            releaseSlots(claimed.taskId(), claimed.leaseVersion());
 
-            // 3. 关闭本次 aw_attempt
+            Long finalEventNo = jdbc.queryForObject("SELECT last_event FROM aw_task WHERE id = ?", Long.class, claimed.taskId());
+
             jdbc.update("""
                     UPDATE aw_attempt
                     SET state = ?, ended_at = UTC_TIMESTAMP(3), reason = ?
                     WHERE task_id = ? AND lease_version = ?
                     """, targetState, result.reason(), claimed.taskId(), claimed.leaseVersion());
 
-            // 4. 写入唯一最终结果 aw_result
             Map<String, Object> detail = new LinkedHashMap<>();
             if (result.evidenceRound() != null) detail.put("evidenceRound", result.evidenceRound());
             if (result.reason() != null) detail.put("reason", result.reason());
@@ -225,7 +266,6 @@ public class ResultWriter {
                     VALUES (?, ?, ?, ?, ?)
                     """, claimed.taskId(), claimed.leaseVersion(), targetState, result.answer(), toJson(detail));
 
-            // 5. 写入终态事件 aw_event
             EngineEvent term = result.terminalEvent();
             jdbc.update("""
                     INSERT INTO aw_event (task_id, event_no, lease_version, engine_seq, kind, payload)
@@ -236,7 +276,6 @@ public class ResultWriter {
                     term != null ? term.type() : targetState.toLowerCase(),
                     toJson(term != null ? term.raw() : detail));
 
-            // 6. 双入口分支收尾
             if ("CHAT".equals(claimed.mode())) {
                 Long nextSeq = jdbc.queryForObject(
                         "SELECT COALESCE(MAX(seq_no), 0) + 1 FROM aw_message WHERE session_id = ?",
@@ -250,7 +289,6 @@ public class ResultWriter {
                         VALUES (?, ?, ?, 'assistant', ?)
                         """, claimed.sessionId(), nextSeq, claimed.taskId(), replyText);
 
-                // 递增会话 revision，并摘除 active_task_id 在途锁，允许用户继续下一轮追问！
                 jdbc.update("""
                         UPDATE aw_session
                         SET revision = revision + 1,
@@ -258,7 +296,6 @@ public class ResultWriter {
                         WHERE id = ?
                         """, claimed.taskId(), claimed.sessionId());
             } else {
-                // Benchmark 分支：弃答直接记 0 分，正常完成置为 READY 交由独立评分器打分
                 if (result.outcome() == TaskResult.Outcome.ABSTAINED) {
                     jdbc.update("""
                             UPDATE aw_score
@@ -274,21 +311,24 @@ public class ResultWriter {
         }));
     }
 
-    /**
-     * 引擎断流等基础设施中断：转入 RETRY_WAIT 待后续恢复扫描器处理，不误判为答错
-     */
     public void markInterrupted(ClaimedTask claimed, String workerId, String reason) {
         txTemplate.executeWithoutResult(status -> {
+            if ("CHAT".equals(claimed.mode())) {
+                jdbc.queryForList("SELECT id FROM aw_session WHERE id = ? FOR UPDATE", claimed.sessionId());
+            } else {
+                jdbc.queryForList("SELECT id FROM aw_run WHERE id = ? FOR UPDATE", claimed.runId());
+            }
             String shortReason = reason != null && reason.length() > 120 ? reason.substring(0, 120) : reason;
             int updated = jdbc.update("""
                     UPDATE aw_task
                     SET state = 'RETRY_WAIT',
                         lease_owner = NULL,
                         lease_until = NULL,
-                        next_at = UTC_TIMESTAMP(3) + INTERVAL 15 SECOND
+                        next_at = TIMESTAMPADD(SECOND, 5, UTC_TIMESTAMP(3))
                     WHERE id = ? AND state = 'RUNNING' AND lease_version = ? AND lease_owner = ?
                     """, claimed.taskId(), claimed.leaseVersion(), workerId);
             if (updated > 0) {
+                releaseSlots(claimed.taskId(), claimed.leaseVersion());
                 jdbc.update("""
                         UPDATE aw_attempt
                         SET state = 'INTERRUPTED', ended_at = UTC_TIMESTAMP(3), reason = ?
@@ -298,15 +338,37 @@ public class ResultWriter {
         });
     }
 
+    private Integer findFreeSlotForUpdate(String scopeId) {
+        var slots = jdbc.queryForList("""
+                SELECT slot_no FROM aw_slot
+                WHERE scope_id = ? AND task_id IS NULL
+                ORDER BY slot_no ASC LIMIT 1
+                FOR UPDATE
+                """, Integer.class, scopeId);
+        return slots.isEmpty() ? null : slots.getFirst();
+    }
+
+    private void bindSlot(String scopeId, int slotNo, long taskId, long leaseVersion) {
+        jdbc.update("""
+                UPDATE aw_slot
+                SET task_id = ?, lease_version = ?, updated_at = UTC_TIMESTAMP(3)
+                WHERE scope_id = ? AND slot_no = ?
+                """, taskId, leaseVersion, scopeId, slotNo);
+    }
+
+    private void releaseSlots(long taskId, long leaseVersion) {
+        jdbc.update("""
+                UPDATE aw_slot
+                SET task_id = NULL, lease_version = NULL, updated_at = UTC_TIMESTAMP(3)
+                WHERE task_id = ? AND lease_version = ?
+                """, taskId, leaseVersion);
+    }
+
     private TaskRequest buildEngineRequest(TaskHeader h, long leaseVersion) {
         try {
             StoredTaskInput in = objectMapper.readValue(h.inputJson(), StoredTaskInput.class);
             return new TaskRequest(
-                    1,
-                    String.valueOf(h.id()),
-                    leaseVersion,
-                    h.mode(),
-                    in.question(),
+                    1, String.valueOf(h.id()), leaseVersion, h.mode(), in.question(),
                     in.history() == null ? List.of() : in.history(),
                     in.attachments() == null ? List.of() : in.attachments(),
                     in.profileId() == null ? "demo-v1" : in.profileId(),

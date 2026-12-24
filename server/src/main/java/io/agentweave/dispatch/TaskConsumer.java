@@ -7,16 +7,23 @@ import io.agentweave.engine.EngineClient;
 import io.agentweave.engine.EngineProtocolException;
 import io.agentweave.engine.TaskResult;
 import io.agentweave.task.ResultWriter;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Component
 @Profile("worker")
@@ -24,26 +31,47 @@ public class TaskConsumer {
 
     private static final Logger log = LoggerFactory.getLogger(TaskConsumer.class);
 
-    // 每次进程启动生成唯一实例标识（多 Worker 时区分是谁领走了任务）
     private final String workerId = "worker-" + UUID.randomUUID().toString().substring(0, 8);
-
     private final ResultWriter resultWriter;
     private final EngineClient engineClient;
     private final ScoreService scoreService;
+    private final long renewIntervalMs;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ScheduledExecutorService heartbeatPool = Executors.newScheduledThreadPool(2);
 
-    public TaskConsumer(ResultWriter resultWriter, EngineClient engineClient, ScoreService scoreService) {
+    public TaskConsumer(
+            ResultWriter resultWriter,
+            EngineClient engineClient,
+            ScoreService scoreService,
+            @Value("${agentweave.lease.renew-interval-ms:20000}") long renewIntervalMs
+    ) {
         this.resultWriter = resultWriter;
         this.engineClient = engineClient;
         this.scoreService = scoreService;
-        log.info("TaskConsumer 初始化就绪, workerId={}", workerId);
+        this.renewIntervalMs = renewIntervalMs;
+        log.info("TaskConsumer 初始化就绪, workerId={}, renewIntervalMs={}", workerId, renewIntervalMs);
     }
 
-    @RabbitListener(queues = {RabbitMqConfig.CHAT_QUEUE, RabbitMqConfig.BENCHMARK_QUEUE})
-    public void onMessage(Message message, Channel channel) throws IOException {
+    @PreDestroy
+    public void shutdown() {
+        heartbeatPool.shutdownNow();
+    }
+
+    // Chat 独立消费线程：不被大批量评测跑批阻塞
+    @RabbitListener(queues = RabbitMqConfig.CHAT_QUEUE, concurrency = "1")
+    public void onChatMessage(Message message, Channel channel) throws IOException {
+        handleMessage(message, channel);
+    }
+
+    // Benchmark 消费线程：单实例开 2 个并发消费者，多实例总并发由 MySQL aw_slot 严格约束！
+    @RabbitListener(queues = RabbitMqConfig.BENCHMARK_QUEUE, concurrency = "2")
+    public void onBenchmarkMessage(Message message, Channel channel) throws IOException {
+        handleMessage(message, channel);
+    }
+
+    private void handleMessage(Message message, Channel channel) throws IOException {
         long tag = message.getMessageProperties().getDeliveryTag();
 
-        // 1. 解析并校验消息协议：损坏或未知版本直接拒收进死信队列 aw.dlq (requeue=false)
         final TaskDispatchMessage payload;
         final long taskId;
         try {
@@ -59,7 +87,6 @@ public class TaskConsumer {
         }
 
         try {
-            // 2. 短事务抢单：若已完成、已被别人领走或旧派发号，返回 null -> 直接幂等 ACK
             ResultWriter.ClaimedTask claimed = resultWriter.tryClaim(taskId, payload.dispatchNo(), workerId);
             if (claimed == null) {
                 channel.basicAck(tag, false);
@@ -69,14 +96,21 @@ public class TaskConsumer {
             log.info("Worker [{}] 成功领取任务: taskId={}, mode={}, leaseVersion={}",
                     workerId, taskId, claimed.mode(), claimed.leaseVersion());
 
-            // 3. 无数据库事务阶段：调用执行引擎，每收到一步事件开 2ms 短事务落库
-            try {
-                TaskResult result = engineClient.execute(
-                        claimed.request(),
-                        event -> resultWriter.appendEvent(claimed, workerId, event)
-                );
+            AtomicBoolean leaseAlive = new AtomicBoolean(true);
+            ScheduledFuture<?> hbFuture = heartbeatPool.scheduleAtFixedRate(() -> {
+                if (!resultWriter.renewLease(claimed, workerId)) {
+                    leaseAlive.set(false);
+                }
+            }, renewIntervalMs, renewIntervalMs, TimeUnit.MILLISECONDS);
 
-                // 4. 短事务交卷
+            try {
+                TaskResult result = engineClient.execute(claimed.request(), event -> {
+                    if (!leaseAlive.get()) {
+                        throw new ResultWriter.LeaseLostException("心跳续租失败，主动停止事件写入: taskId=" + taskId);
+                    }
+                    resultWriter.appendEvent(claimed, workerId, event);
+                });
+
                 boolean committed = resultWriter.finish(claimed, workerId, result);
                 if (committed && "BENCHMARK".equals(claimed.mode())) {
                     scoreService.scoreTaskIfReady(taskId);
@@ -86,13 +120,12 @@ public class TaskConsumer {
             } catch (EngineProtocolException engineErr) {
                 log.warn("引擎执行中断，转入 RETRY_WAIT: taskId={}, err={}", taskId, engineErr.getMessage());
                 resultWriter.markInterrupted(claimed, workerId, engineErr.getMessage());
+            } finally {
+                hbFuture.cancel(false);
             }
 
-            // 5. 状态已安全持久化进 MySQL，向 RabbitMQ 发送手动确认 ACK
             channel.basicAck(tag, false);
-
         } catch (DataAccessException dbErr) {
-            // 数据库本身不可达时绝不能 ACK，退回队列等待恢复
             log.error("数据库访问异常，消息退回队列重投: taskId={}", taskId, dbErr);
             channel.basicNack(tag, false, true);
         }

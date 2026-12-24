@@ -34,7 +34,7 @@
 
 ## 项目背景
 
-在命令行下运行多智能体基准评测（如基于 `AOrchestra` 跑 GAIA 数据集）时，单机脚本很容易撞上工程瓶颈：一道复杂推理题往往跨越数轮主子代理委派与工具调用，耗时数十秒至数分钟；一旦遭遇上游 API 速率限制、5 小时配额耗尽、网络闪断或坏 JSON 输出，批次状态难以精确挂起与续跑。此外，实验脚本无法直接承载多用户隔离、支持断线回放的在线多轮对话。
+在命令行下运行多智能体基准评测（如基于 `AOrchestra` 跑 GAIA 数据集）时，单机脚本很容易撞上工程瓶颈：一道复杂推理题往往跨越数轮主子代理委派与工具调用，耗时数十秒至数分钟；一旦遭遇上游 API 速率限制、网络闪断、进程崩溃或坏 JSON 输出，批次状态难以精确控制与续跑。此外，实验脚本无法直接承载多用户隔离、支持断线回放的在线多轮对话。
 
 **AgentWeave** 将多智能体系统拆解为职责清晰的双层架构：
 
@@ -64,7 +64,7 @@ flowchart TB
     subgraph WorkerPlane["调度执行层 · Worker Profile"]
         OutboxPub["OutboxPublisher (SKIP LOCKED 锁定读)"]
         Consumer["TaskConsumer (抢占 / 续租 / 槽位约束)"]
-        Reaper["LeaseReaper & RecoveryScanner"]
+        Reaper["LeaseReaper (过期租约回收与重派发)"]
         Scorer["ScoreService (严格匹配 / 语义复核)"]
     end
 
@@ -118,15 +118,15 @@ flowchart TB
   - `dispatch_no`（派发版本）：每次任务因故障退避重新入队时递增，用于丢弃 RabbitMQ 中滞留的历史重复消息。
   - `lease_version`（执行租约版本 / Fencing Token）：每次 Worker 成功 `claim` 时递增。若 Worker A 因 Full GC 或网络分区失联，租约过期后被 Worker B 接管（`lease_version` 升至 `2`）；即便 Worker A 随后恢复并尝试回写事件或结果，也会因 `WHERE lease_version = 1` 条件失配（`ROW_COUNT() = 0`）被数据库原子拦截。
 
-### 3. 故障分级与配额冷却恢复
+### 3. 故障分级与流量保护
 系统严格区分**“模型能力导致的答错”**与**“基础设施故障导致的中断”**：
 
 | 故障类型 | 拦截位置 | 平台处置策略 |
 |---|---|---|
 | 子代理连续两次空响应或坏 JSON | Python Runner | 触发 `FORMAT_BREAKER` 熔断，交还主代理并优先路由至候选池其他模型 |
 | 同一工具重复调用产出相同结果 | Python ReActAgent | 第 2 次注入换路提示，第 3 次强制终止当前委派交还主代理 |
-| Worker 进程崩溃或单节点断流 | Java `LeaseReaper` | 租约到期后关闭旧 `aw_attempt` 为 `EXPIRED`，释放并发槽位，转入 `RETRY_WAIT` |
-| 上游账号 5 小时配额耗尽 / 共享网络中断 | Java `ProviderGuard` | 记录 `resume_at`（UTC），停止向受影响作用域派发新单，到期单实例持探测租约恢复 |
+| Worker 进程崩溃或单节点断流 | Java `LeaseReaper` | 租约到期后关闭旧 `aw_attempt` 为 `EXPIRED`，释放并发槽位，转入 `RETRY_WAIT` 重派发 |
+| 多实例突发请求冲击共享模型账号 | Redis Lua `RateLimiter` | 基于 Lua 原子时间窗跨实例限流，超限请求平滑等待或返回 `429`，保护上游配额 |
 | 正常提交但答案与标准答案不符 | Java `ScoreService` | 记 `0` 分并封存轨迹，**绝不纳入故障重跑名单**，保证评测客观性 |
 
 ### 4. 确定性离线回放（Replay Engine）
@@ -136,9 +136,9 @@ flowchart TB
 
 ## 数据模型与状态机
 
-Flyway 管理的核心库包含 10 张基础表（`V1`）及槽位、配额守卫扩展表（`V2`～`V4`）：
+Flyway 管理的核心库包含 10 张基础表（`V1`）及共享并发槽位、附件扩展表（`V2`～`V3`）：
 - **幂等与归属**：`aw_request`（SHA-256 请求体摘要校验）、`aw_session`、`aw_message`、`aw_run`
-- **调度与发件**：`aw_task`、`aw_outbox`、`aw_attempt`、`aw_slot`、`aw_guard`
+- **调度与发件**：`aw_task`、`aw_outbox`、`aw_attempt`、`aw_slot`
 - **轨迹与结果**：`aw_event`（单次尝试内按 `engine_seq` 去重，跨重试分配全局连续 `event_no`）、`aw_result`（以 `task_id` 为主键保证唯一生效结果）、`aw_score`
 
 ```mermaid
@@ -171,7 +171,7 @@ AgentWeave/
 │       │   ├── dispatch/       # Outbox 发布器、RabbitMQ 消费者、过期租约回收
 │       │   ├── engine/         # EngineClient 契约、离线回放客户端与 HTTP NDJSON 客户端
 │       │   ├── event/          # 事件流存储与 SSE (SseEmitter) 断点补发控制器
-│       │   └── guard/          # Redis Lua 速率限制、共享并发槽位与配额恢复扫描
+│       │   └── guard/          # Redis Lua 跨实例速率限制与资源保护
 │       └── resources/
 │           ├── db/migration/   # Flyway SQL 版本迁移脚本
 │           └── static/         # 轻量对话页与评测批次监控页
@@ -244,10 +244,9 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8080/api/v1/sessions' -Method Post `
 - [x] **M1 · 核心存储与双入口建单**：Flyway `V1` 十张表迁移、`IdempotencyService` 幂等控制、Chat 与 Benchmark 提交落库
 - [x] **M2 · 可靠异步派发与闭环评分**：`OutboxPublisher`、RabbitMQ 手动确认消费、`ResultWriter` 终态事务与严格匹配评分
 - [x] **M3 · 实时事件流与会话记忆**：SSE `Last-Event-ID` 断点续传、Redis 版本化上下文缓存与前端联调页
-- [ ] **M4 · 多实例并发与防脑裂**：`V2` 共享槽位、`LeaseReaper` 过期接管、迟到回写拦截与 Redis Lua 跨实例限流
-- [ ] **M5 · 外部故障保护与自愈**：`V3` `ProviderGuard` 配额冷却持久化、Clock 注入推进测试与到期自动探测恢复
-- [ ] **M6 · Python 编排引擎联调**：抽取 `AOrchestra` 共享循环，封装 FastAPI NDJSON 接口并对通 `HttpEngineClient`
-- [ ] **M7 · 回归对账与故障压测**：导入 4×165 条 GAIA 历史实验基线对账，输出并发吞吐与故障注入验收报告
+- [x] **M4 · 多实例并发与防脑裂**：`V2` 共享槽位、`LeaseReaper` 过期接管、迟到回写拦截、人工控制与 Redis Lua 跨实例限流
+- [ ] **M5 · Python 编排引擎联调**：抽取 `AOrchestra` 共享循环，封装 FastAPI NDJSON 微服务接口并对通 Java `HttpEngineClient`
+- [ ] **M6 · 回归对账与故障压测**：受控附件与结果导出，导入 4×165 条 GAIA 历史基线对账，输出并发吞吐与故障注入验收报告
 
 ---
 

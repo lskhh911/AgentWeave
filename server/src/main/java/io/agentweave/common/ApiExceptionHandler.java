@@ -30,4 +30,16 @@ public class ApiExceptionHandler {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .body(Map.of("error", "BAD_REQUEST", "message", ex.getMessage()));
     }
+
+    @ExceptionHandler(TooManyRequestsException.class)
+    public ResponseEntity<Map<String, Object>> handleRateLimit(TooManyRequestsException ex) {
+        long retrySec = Math.max(1L, (ex.retryAfterMs() + 999) / 1000);
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header("Retry-After", String.valueOf(retrySec))
+                .body(Map.of(
+                        "error", "RATE_LIMITED",
+                        "message", ex.getMessage(),
+                        "retryAfterMs", ex.retryAfterMs()
+                ));
+    }
 }

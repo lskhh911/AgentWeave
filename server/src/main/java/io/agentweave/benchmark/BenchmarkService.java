@@ -7,6 +7,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.PreparedStatement;
 import java.sql.Statement;
@@ -18,12 +19,15 @@ import java.util.Map;
 public class BenchmarkService {
 
     private final JdbcTemplate jdbc;
+    private final TransactionTemplate txTemplate;
     private final IdempotencyService idempotency;
     private final DatasetImporter importer;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public BenchmarkService(JdbcTemplate jdbc, IdempotencyService idempotency, DatasetImporter importer) {
+    public BenchmarkService(JdbcTemplate jdbc, IdempotencyService idempotency,
+                            DatasetImporter importer, TransactionTemplate txTemplate) {
         this.jdbc = jdbc;
+        this.txTemplate = txTemplate;
         this.idempotency = idempotency;
         this.importer = importer;
     }
@@ -105,6 +109,12 @@ public class BenchmarkService {
                 return ps;
             }, runKh);
             long runId = runKh.getKey().longValue();
+
+            // 为当前评测批次预建 concurrency 个共享并发槽位
+            String runScope = "RUN:" + runId;
+            for (int slotNo = 1; slotNo <= concurrency; slotNo++) {
+                jdbc.update("INSERT INTO aw_slot (scope_id, slot_no) VALUES (?, ?)", runScope, slotNo);
+            }
 
             // 2. 逐题拆分：题目进 aw_task，答案进 aw_score，通知进 aw_outbox
             for (DatasetImporter.DatasetItem item : dataset.items()) {
@@ -247,5 +257,60 @@ public class BenchmarkService {
                         (Integer) rs.getObject("strict_score"),
                         (Integer) rs.getObject("project_score")),
                 runId);
+    }
+
+    public Map<String, Object> controlRun(long ownerId, long runId, String action) {
+        return txTemplate.execute(status -> {
+            var states = jdbc.queryForList(
+                    "SELECT state FROM aw_run WHERE id = ? AND owner_id = ? FOR UPDATE",
+                    String.class, runId, ownerId);
+            if (states.isEmpty()) {
+                throw new ResourceNotFoundException("评测批次不存在或无权操作: " + runId);
+            }
+            String cur = states.getFirst();
+
+            switch (action) {
+                case "PAUSE" -> {
+                    if ("ACTIVE".equals(cur)) {
+                        jdbc.update("UPDATE aw_run SET state = 'PAUSED' WHERE id = ?", runId);
+                        cur = "PAUSED";
+                    }
+                }
+                case "RESUME" -> {
+                    // 人工取消的批次禁止复活；仅恢复 PAUSED 批次，且跳过有效终态与已取消的单题
+                    if ("PAUSED".equals(cur)) {
+                        jdbc.update("UPDATE aw_run SET state = 'ACTIVE' WHERE id = ?", runId);
+                        // 将因暂停未被领取的 PENDING 题转入 RETRY_WAIT 交由 LeaseReaper 重新派发
+                        jdbc.update("""
+                            UPDATE aw_task
+                            SET state = 'RETRY_WAIT', next_at = UTC_TIMESTAMP(3)
+                            WHERE run_id = ? AND state IN ('PENDING', 'RETRY_WAIT')
+                            """, runId);
+                        cur = "ACTIVE";
+                    }
+                }
+                case "CANCEL" -> {
+                    if (!"CANCELLED".equals(cur)) {
+                        jdbc.update("UPDATE aw_run SET state = 'CANCELLED' WHERE id = ?", runId);
+                        jdbc.update("""
+                            UPDATE aw_slot SET task_id = NULL, lease_version = NULL
+                            WHERE task_id IN (SELECT id FROM aw_task WHERE run_id = ? AND state IN ('PENDING','RUNNING','RETRY_WAIT'))
+                            """, runId);
+                        jdbc.update("""
+                            UPDATE aw_attempt SET state = 'CANCELLED', ended_at = UTC_TIMESTAMP(3), reason = 'RUN_CANCELLED'
+                            WHERE state = 'RUNNING' AND task_id IN (SELECT id FROM aw_task WHERE run_id = ?)
+                            """, runId);
+                        jdbc.update("""
+                            UPDATE aw_task
+                            SET state = 'CANCELLED', lease_version = lease_version + 1, lease_owner = NULL, lease_until = NULL
+                            WHERE run_id = ? AND state IN ('PENDING', 'RUNNING', 'RETRY_WAIT')
+                            """, runId);
+                        cur = "CANCELLED";
+                    }
+                }
+                default -> throw new IllegalArgumentException("未知批次控制指令: " + action);
+            }
+            return Map.of("runId", runId, "state", cur);
+        });
     }
 }

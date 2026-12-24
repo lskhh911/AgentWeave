@@ -41,4 +41,25 @@ public class RunController {
     ) {
         return benchmarkService.listRunTasks(ownerId, runId);
     }
+
+    @PostMapping("/{id}/pause")
+    public java.util.Map<String, Object> pauseRun(
+            @RequestHeader(value = "X-User-Id", defaultValue = "1") long ownerId,
+            @PathVariable("id") long runId) {
+        return benchmarkService.controlRun(ownerId, runId, "PAUSE");
+    }
+
+    @PostMapping("/{id}/resume")
+    public java.util.Map<String, Object> resumeRun(
+            @RequestHeader(value = "X-User-Id", defaultValue = "1") long ownerId,
+            @PathVariable("id") long runId) {
+        return benchmarkService.controlRun(ownerId, runId, "RESUME");
+    }
+
+    @PostMapping("/{id}/cancel")
+    public java.util.Map<String, Object> cancelRun(
+            @RequestHeader(value = "X-User-Id", defaultValue = "1") long ownerId,
+            @PathVariable("id") long runId) {
+        return benchmarkService.controlRun(ownerId, runId, "CANCEL");
+    }
 }

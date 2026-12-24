@@ -33,7 +33,7 @@
 
 ## Motivation
 
-Running multi-agent benchmarks (such as evaluating `AOrchestra` on the GAIA dataset) from standalone CLI scripts quickly exposes reliability gaps. A single task often spans multiple rounds of planner-subagent delegation and tool execution over 10 to 180 seconds. Transient network failures, upstream rate limits, 5-hour provider quota lockouts, or malformed JSON outputs can stall entire batches without clean suspension or resumption semantics. Meanwhile, offline evaluation scripts cannot directly power multi-tenant interactive chat sessions with cursor-based step replay.
+Running multi-agent benchmarks (such as evaluating `AOrchestra` on the GAIA dataset) from standalone CLI scripts quickly exposes reliability gaps. A single task often spans multiple rounds of planner-subagent delegation and tool execution over 10 to 180 seconds. Transient network failures, upstream rate limits, worker crashes, or malformed JSON outputs can stall entire batches without clean failover or resumption semantics. Meanwhile, offline evaluation scripts cannot directly power multi-tenant interactive chat sessions with cursor-based step replay.
 
 **AgentWeave** separates concerns into a two-tier harness:
 
@@ -63,7 +63,7 @@ flowchart TB
     subgraph WorkerPlane["Scheduling & Scoring · Worker Profile"]
         OutboxPub["OutboxPublisher (SKIP LOCKED)"]
         Consumer["TaskConsumer (Claim / Renew / Slot Guard)"]
-        Reaper["LeaseReaper & RecoveryScanner"]
+        Reaper["LeaseReaper (Failover & Re-dispatch)"]
         Scorer["ScoreService (Strict & Semantic Audit)"]
     end
 
@@ -117,7 +117,7 @@ Holding an `@Transactional` database connection across a 60-second LLM HTTP call
   - `dispatch_no` increments whenever a task is re-queued after a transient failure, allowing workers to discard stale duplicate deliveries still sitting in RabbitMQ.
   - `lease_version` acts as an execution **fencing token**, incrementing on every successful `claim`. If Worker A stalls (e.g., GC pause or network partition) and its lease expires, Worker B takes over and bumps `lease_version` to `2`. Any late events or final results arriving from Worker A fail the `WHERE lease_version = 1` check (`ROW_COUNT() = 0`) and are cleanly rejected.
 
-### 3. Failure Taxonomy & Quota-Aware Recovery
+### 3. Failure Taxonomy & Traffic Protection
 AgentWeave distinguishes **model reasoning errors** from **infrastructure interruptions** so transient outages never corrupt benchmark accuracy:
 
 | Failure Mode | Handled By | Recovery Behavior |
@@ -125,7 +125,7 @@ AgentWeave distinguishes **model reasoning errors** from **infrastructure interr
 | Two consecutive empty responses or malformed JSONs | Python Runner | Trips `FORMAT_BREAKER`, returns control to `MainAgent`, reroutes to backup sub-models |
 | Identical tool calls yielding identical outputs | Python ReActAgent | Injects strategy-shift hint on 2nd repeat; aborts delegation on 3rd repeat |
 | Worker crash or mid-stream TCP disconnect | Java `LeaseReaper` | Closes stale `aw_attempt` as `EXPIRED`, releases concurrency slot, moves task to `RETRY_WAIT` |
-| Explicit 5-hour account quota exhaustion / proxy outage | Java `ProviderGuard` | Persists UTC `resume_at`, halts affected dispatches, elects a single prober on expiry |
+| Multi-instance burst traffic against shared LLM keys | Redis Lua `RateLimiter` | Enforces atomic cross-instance rate windows via Lua scripts to prevent upstream `429` throttling |
 | Valid submission with wrong answer | Java `ScoreService` | Scored `0` and sealed permanently; **excluded from infrastructure retry queues** |
 
 ### 4. Deterministic Offline Replay
@@ -135,9 +135,9 @@ Behind the `EngineClient` interface, `ReplayEngineClient` streams pre-recorded `
 
 ## Data Model & State Machine
 
-Flyway migrations manage the relational schema (`V1` core 10 tables, extended by `V2`–`V4` for shared slots, provider guards, and attachments):
+Flyway migrations manage the relational schema (`V1` core 10 tables, extended by `V2`–`V3` for shared concurrency slots and controlled attachments):
 - **Idempotency & Ownership**: `aw_request` (SHA-256 payload hash verification), `aw_session`, `aw_message`, `aw_run`
-- **Dispatch & Execution**: `aw_task`, `aw_outbox`, `aw_attempt`, `aw_slot`, `aw_guard`
+- **Dispatch & Execution**: `aw_task`, `aw_outbox`, `aw_attempt`, `aw_slot`
 - **Events & Evaluation**: `aw_event` (deduplicated per attempt via `engine_seq`, globally ordered across retries via `event_no`), `aw_result` (keyed by `task_id` to guarantee a single authoritative outcome), `aw_score`
 
 ```mermaid
@@ -170,7 +170,7 @@ AgentWeave/
 │       │   ├── dispatch/       # Outbox publisher, RabbitMQ consumer & lease reaper
 │       │   ├── engine/         # EngineClient contract, ReplayEngineClient & HTTP NDJSON client
 │       │   ├── event/          # Event persistence & cursor-based SSE controller
-│       │   └── guard/          # Redis Lua rate limiter, shared slots & quota recovery scanner
+│       │   └── guard/          # Redis Lua cross-instance rate limiter & traffic guards
 │       └── resources/
 │           ├── db/migration/   # Flyway SQL migrations
 │           └── static/         # Minimalist Chat & Benchmark inspection UI
@@ -243,10 +243,9 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8080/api/v1/sessions' -Method Post `
 - [x] **M1 · Core Schema & Dual Ingress**: Flyway `V1` (10 tables), `IdempotencyService`, and atomic task creation for Chat & Benchmark
 - [x] **M2 · Reliable Dispatch & Scoring**: `OutboxPublisher`, manual-ACK RabbitMQ consumer, `ResultWriter` fencing checks, and strict scoring
 - [x] **M3 · Live Event Stream & Memory**: Cursor-based SSE (`Last-Event-ID`), versioned Redis context cache, and inspection web UI
-- [ ] **M4 · Multi-Worker Concurrency**: `V2` shared slots, `LeaseReaper` failover, stale-write rejection, and Redis Lua rate limiting
-- [ ] **M5 · Provider Guard & Self-Healing**: `V3` 5-hour quota cooldown persistence, injected-clock tests, and single-leader recovery probing
-- [ ] **M6 · Python Engine Integration**: Extract shared `AOrchestra` orchestration loop, FastAPI NDJSON endpoint, and `HttpEngineClient`
-- [ ] **M7 · Baseline Reconciliation & Chaos Tests**: Reconcile 4×165 historical GAIA runs and publish throughput / fault-injection metrics
+- [x] **M4 · Multi-Worker Concurrency**: `V2` shared slots, `LeaseReaper` failover, stale-write rejection, task/run controls, and Redis Lua rate limiting
+- [ ] **M5 · Python Engine Integration**: Extract shared `AOrchestra` orchestration loop, FastAPI NDJSON microservice endpoint, and `HttpEngineClient`
+- [ ] **M6 · Baseline Reconciliation & Chaos Tests**: Controlled attachments/export, reconcile 4×165 historical GAIA runs, and publish throughput / fault-injection metrics
 
 ---
 
