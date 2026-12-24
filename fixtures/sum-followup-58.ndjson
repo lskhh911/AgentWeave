@@ -1,0 +1,3 @@
+{"seq":1,"type":"delegated","round":1,"model":"model_2","tool":"sum"}
+{"seq":2,"type":"tool_finished","round":1,"step":1,"output":"58"}
+{"seq":3,"type":"completed","round":2,"answer":"在上一轮 50 的基础上再加 8，合计 58。","evidenceRound":1}

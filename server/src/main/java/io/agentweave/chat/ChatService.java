@@ -19,13 +19,17 @@ import java.util.UUID;
 @Service
 public class ChatService {
 
+    private static final int MAX_CONTEXT_MESSAGES = 12; // 最近 6 轮（一问一答共 12 条消息）
+
     private final JdbcTemplate jdbc;
     private final IdempotencyService idempotency;
+    private final SessionContextCache contextCache;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public ChatService(JdbcTemplate jdbc, IdempotencyService idempotency) {
+    public ChatService(JdbcTemplate jdbc, IdempotencyService idempotency, SessionContextCache contextCache) {
         this.jdbc = jdbc;
         this.idempotency = idempotency;
+        this.contextCache = contextCache;
     }
 
     public record CreateSessionReq(String title) {}
@@ -97,15 +101,11 @@ public class ChatService {
                 throw new ConflictException("当前会话已有正在执行的任务: " + session.activeTaskId());
             }
 
-            // 2. 读取截止当前轮之前的历史消息（冻结进任务快照，不包含本轮问题本身），并计算下一个 seq_no
-            List<Map<String, String>> history = jdbc.query("""
-                    SELECT speaker, content
-                    FROM aw_message
-                    WHERE session_id = ?
-                    ORDER BY seq_no ASC
-                    """,
-                    (rs, i) -> Map.of("role", rs.getString("speaker"), "content", rs.getString("content")),
-                    sessionId);
+            // 2. 优先从 Redis 按 {ownerId}:{sessionId}:{revision} 读取最近 6 轮历史，未命中则回源 MySQL
+            List<Map<String, String>> history = contextCache.getOrLoad(
+                    ownerId, sessionId, session.revision(),
+                    () -> loadRecentMessagesFromDb(sessionId, MAX_CONTEXT_MESSAGES)
+            );
 
             Long maxSeq = jdbc.queryForObject(
                     "SELECT COALESCE(MAX(seq_no), 0) FROM aw_message WHERE session_id = ?",
@@ -194,4 +194,38 @@ public class ChatService {
     }
 
     private record LockedSession(long id, long revision, Long activeTaskId) {}
+
+    private List<Map<String, String>> loadRecentMessagesFromDb(long sessionId, int maxMessages) {
+        return jdbc.query("""
+            SELECT speaker, content
+            FROM (
+                SELECT seq_no, speaker, content
+                FROM aw_message
+                WHERE session_id = ?
+                ORDER BY seq_no DESC
+                LIMIT ?
+            ) recent
+            ORDER BY seq_no ASC
+            """,
+                (rs, i) -> Map.of("role", rs.getString("speaker"), "content", rs.getString("content")),
+                sessionId, maxMessages);
+    }
+
+    public record SessionSummary(long sessionId, String title, long revision, Long activeTaskId) {}
+
+    public List<SessionSummary> listSessions(long ownerId) {
+        return jdbc.query("""
+            SELECT id, title, revision, active_task_id
+            FROM aw_session
+            WHERE owner_id = ?
+            ORDER BY id DESC
+            LIMIT 50
+            """,
+                (rs, i) -> new SessionSummary(
+                        rs.getLong("id"),
+                        rs.getString("title"),
+                        rs.getLong("revision"),
+                        (Long) rs.getObject("active_task_id")),
+                ownerId);
+    }
 }

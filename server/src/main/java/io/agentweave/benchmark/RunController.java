@@ -33,4 +33,12 @@ public class RunController {
     ) {
         return benchmarkService.getRunStatus(ownerId, runId);
     }
+
+    @GetMapping("/{id}/tasks")
+    public java.util.List<BenchmarkService.RunTaskItem> listRunTasks(
+            @RequestHeader(value = "X-User-Id", defaultValue = "1") long ownerId,
+            @PathVariable("id") long runId
+    ) {
+        return benchmarkService.listRunTasks(ownerId, runId);
+    }
 }

@@ -18,6 +18,7 @@ public class ReplayEngineClient implements EngineClient {
     private final Path fixtureFile;
     private final Path benchmarkFixtureFile;
     private final ObjectMapper objectMapper;
+    private final long stepDelayMs;
 
 
     public ReplayEngineClient(Path fixtureFile, ObjectMapper objectMapper) {
@@ -25,22 +26,45 @@ public class ReplayEngineClient implements EngineClient {
     }
 
     public ReplayEngineClient(Path chatFixtureFile, Path benchmarkFixtureFile, ObjectMapper objectMapper) {
+        this(chatFixtureFile, benchmarkFixtureFile, objectMapper, 0L);
+    }
+
+    public ReplayEngineClient(Path chatFixtureFile, Path benchmarkFixtureFile, ObjectMapper objectMapper, long stepDelayMs) {
         this.fixtureFile = chatFixtureFile;
         this.benchmarkFixtureFile = benchmarkFixtureFile;
         this.objectMapper = objectMapper;
+        this.stepDelayMs = Math.max(0L, stepDelayMs);
     }
 
     @Override
     public TaskResult execute(TaskRequest request, Consumer<EngineEvent> onProgress) {
-        Path target = (request != null && "BENCHMARK".equals(request.mode()) && Files.exists(benchmarkFixtureFile))
-                ? benchmarkFixtureFile
-                : fixtureFile;
+        Path target = selectFixture(request);
         try (BufferedReader reader = Files.newBufferedReader(target, StandardCharsets.UTF_8)) {
             List<String> lines = reader.lines().filter(line -> !line.isBlank()).toList();
             return parseLines(lines, onProgress);
         } catch (IOException e) {
             throw new EngineProtocolException("读取回放文件失败: " + target, e);
         }
+    }
+
+    private Path selectFixture(TaskRequest request) {
+        if (request == null) return fixtureFile;
+        if ("BENCHMARK".equals(request.mode()) && Files.exists(benchmarkFixtureFile)) {
+            return benchmarkFixtureFile;
+        }
+        // Chat 模式下如果用户在追问“加 8”，根据是否携带了历史上下文返回不同轨迹！
+        if ("CHAT".equals(request.mode()) && request.question() != null
+                && request.question().matches("(?s).*(?:加|[+＋])\\s*8(?![0-9]).*")) {
+            Path dir = fixtureFile.getParent();
+            if (dir != null) {
+                boolean hasPriorContext = request.history() != null && !request.history().isEmpty();
+                Path candidate = dir.resolve(hasPriorContext ? "sum-followup-58.ndjson" : "sum-clarify.ndjson");
+                if (Files.exists(candidate)) {
+                    return candidate;
+                }
+            }
+        }
+        return fixtureFile;
     }
 
     // 单独抽成包可见或 public 方法，方便单元测试直接喂字符串列表测故障！
@@ -95,6 +119,14 @@ public class ReplayEngineClient implements EngineClient {
                 finalResult = toTaskResult(event);
             } else {
                 onProgress.accept(event);
+                if (stepDelayMs > 0) {
+                    try {
+                        Thread.sleep(stepDelayMs);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new EngineProtocolException("回放等待被中断", ie);
+                    }
+                }
             }
         }
 

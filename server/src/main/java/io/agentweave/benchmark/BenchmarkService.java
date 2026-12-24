@@ -209,4 +209,43 @@ public class BenchmarkService {
     }
 
     private record RunHeader(long id, String datasetId, String state, int concurrencyLimit) {}
+
+    public record RunTaskItem(
+            long taskId,
+            String externalId,
+            String state,
+            long leaseVersion,
+            String answer,
+            String scoreState,
+            Integer strictScore,
+            Integer projectScore
+    ) {}
+
+    public List<RunTaskItem> listRunTasks(long ownerId, long runId) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM aw_run WHERE id = ? AND owner_id = ?",
+                Integer.class, runId, ownerId);
+        if (count == null || count == 0) {
+            throw new ResourceNotFoundException("评测批次不存在或无权访问: " + runId);
+        }
+        return jdbc.query("""
+            SELECT t.id, t.external_id, t.state, t.lease_version,
+                   r.answer, s.state AS score_state, s.strict_score, s.project_score
+            FROM aw_task t
+            JOIN aw_score s ON s.task_id = t.id
+            LEFT JOIN aw_result r ON r.task_id = t.id
+            WHERE t.run_id = ?
+            ORDER BY t.id ASC
+            """,
+                (rs, i) -> new RunTaskItem(
+                        rs.getLong("id"),
+                        rs.getString("external_id"),
+                        rs.getString("state"),
+                        rs.getLong("lease_version"),
+                        rs.getString("answer"),
+                        rs.getString("score_state"),
+                        (Integer) rs.getObject("strict_score"),
+                        (Integer) rs.getObject("project_score")),
+                runId);
+    }
 }

@@ -48,4 +48,11 @@ public class ChatController {
     ) {
         return chatService.listMessages(ownerId, sessionId, afterSeq, limit);
     }
+
+    @GetMapping
+    public List<ChatService.SessionSummary> listSessions(
+            @RequestHeader(value = "X-User-Id", defaultValue = "1") long ownerId
+    ) {
+        return chatService.listSessions(ownerId);
+    }
 }

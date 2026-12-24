@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AgentWeave</title>
+    <link rel="stylesheet" href="/css/app.css" />
+</head>
+<body>
+<div class="app-shell">
+    <!-- 左侧导航栏 -->
+    <aside class="sidebar">
+        <div class="brand">
+            <span class="brand-name">AgentWeave</span>
+        </div>
+
+        <nav class="primary-nav">
+            <button class="nav-item active" id="navNewChat" onclick="startNewChat()">
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <path d="M12 20h9" stroke-linecap="round"/>
+                    <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" stroke-linejoin="round"/>
+                </svg>
+                <span>新聊天</span>
+            </button>
+
+            <button class="nav-item" id="navBenchmark" onclick="switchSection('benchmark')">
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+                    <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+                    <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+                    <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+                </svg>
+                <span>评测批次</span>
+            </button>
+        </nav>
+
+        <div class="sidebar-divider"></div>
+        <div class="history-label">最近</div>
+        <div class="session-list" id="sessionList"></div>
+    </aside>
+
+    <!-- 右侧主工作区 -->
+    <main class="workspace">
+        <!-- ================= 对话工作区 ================= -->
+        <section id="chatSection" class="chat-section is-empty">
+            <!-- 顶部栏：仅在已有对话后显示标题与「对话 / 执行轨迹」切换按钮 -->
+            <div class="main-topbar" id="chatTopbar">
+                <div class="current-title" id="currentSessionTitle">新聊天</div>
+                <div class="view-switch">
+                    <button class="switch-btn active" id="tabChatBtn" onclick="setChatSubView('conversation')">对话</button>
+                    <button class="switch-btn" id="tabTraceBtn" onclick="setChatSubView('trace')">
+                        <span>执行轨迹</span>
+                        <span class="live-dot hidden" id="traceLiveDot"></span>
+                        <span class="step-count hidden" id="traceStepCount"></span>
+                    </button>
+                </div>
+                <div class="topbar-spacer"></div>
+            </div>
+
+            <!-- 子视图 A：纯净对话流 -->
+            <div class="conversation-pane" id="conversationPane">
+                <div class="empty-hero" id="emptyHero">
+                    <h1><span id="heroTypingText"></span><span class="typing-caret" id="heroCaret"></span></h1>
+                </div>
+
+                <div class="message-stream" id="messageStream"></div>
+
+                <!-- 输入区：空状态时紧贴标题居中，进入对话后固定在底部 -->
+                <div class="composer-wrap">
+                    <div class="composer-pill">
+                        <input
+                                id="promptInput"
+                                type="text"
+                                autocomplete="off"
+                                placeholder="询问 AgentWeave"
+                                onkeydown="if(event.key === 'Enter') handleSend()"
+                        />
+                        <button class="send-circle" id="sendBtn" onclick="handleSend()" aria-label="发送">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4">
+                                <path d="M12 19V5" stroke-linecap="round"/>
+                                <path d="m6 11 6-6 6 6" stroke-linecap="round" stroke-linejoin="round"/>
+                            </svg>
+                        </button>
+                    </div>
+
+                    <!-- 空状态快捷建议 -->
+                    <div class="suggestions" id="quickSuggestions">
+                        <button class="suggestion-row" onclick="quickFill('计算 12、18、20 的总和')">
+                            <span class="s-icon">∑</span>
+                            <span>计算 12、18、20 的总和</span>
+                        </button>
+                        <button class="suggestion-row" onclick="quickFill('再加 8 呢')">
+                            <span class="s-icon">↻</span>
+                            <span>测试无上下文时直接追问“再加 8 呢”</span>
+                        </button>
+                        <button class="suggestion-row" onclick="switchSection('benchmark')">
+                            <span class="s-icon">◈</span>
+                            <span>前往评测批次，验证标准答案隔离与自动打分</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 子视图 B：执行轨迹（点顶部切换按钮才展示） -->
+            <div class="trace-pane hidden" id="tracePane">
+                <div class="trace-container">
+                    <div class="turn-tabs" id="turnTabs"></div>
+                    <div class="timeline" id="chatTimeline"></div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ================= 评测批次工作区 ================= -->
+        <section id="benchmarkSection" class="benchmark-section hidden">
+            <div class="main-topbar visible">
+                <div class="current-title">评测批次 (Benchmark)</div>
+                <div class="view-switch">
+                    <button class="switch-btn active" id="benchOverviewBtn" onclick="setBenchSubView('overview')">批次概览</button>
+                    <button class="switch-btn" id="benchTraceBtn" onclick="setBenchSubView('trace')">单题执行轨迹</button>
+                </div>
+                <div class="topbar-spacer"></div>
+            </div>
+
+            <div class="bench-body" id="benchOverviewPane">
+                <div class="bench-container">
+                    <div class="bench-card form-bar">
+                        <div class="field">
+                            <label>数据集</label>
+                            <input id="datasetInput" value="demo-sum-v1" />
+                        </div>
+                        <div class="field grow">
+                            <label>题号筛选（逗号分隔，留空跑全集）</label>
+                            <input id="taskIdsInput" value="sum-001" placeholder="例如 sum-001" />
+                        </div>
+                        <div class="field small">
+                            <label>最大并发</label>
+                            <input id="concurrencyInput" type="number" min="1" max="16" value="3" />
+                        </div>
+                        <button class="primary-btn" onclick="submitBenchmarkRun()">新建评测</button>
+                        <div class="divider-v"></div>
+                        <div class="field small">
+                            <label>批次号</label>
+                            <input id="runIdInput" value="2" />
+                        </div>
+                        <button class="ghost-btn" onclick="loadBenchmarkRun()">刷新</button>
+                    </div>
+
+                    <div class="metrics-grid" id="metricsBox"></div>
+
+                    <div class="bench-card table-wrap">
+                        <table>
+                            <thead>
+                            <tr>
+                                <th>题号</th>
+                                <th>运行状态</th>
+                                <th>提交答案</th>
+                                <th>严格匹配</th>
+                                <th style="text-align:right">执行过程</th>
+                            </tr>
+                            </thead>
+                            <tbody id="benchTaskRows"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <div class="trace-pane hidden" id="benchTracePane">
+                <div class="trace-container">
+                    <div class="bench-trace-header" id="benchTraceHeader">请在批次概览中选择一道题目查看轨迹</div>
+                    <div class="timeline" id="benchTimeline"></div>
+                </div>
+            </div>
+        </section>
+    </main>
+</div>
+
+<script src="/js/app.js"></script>
+</body>
+</html>
