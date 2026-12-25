@@ -2,6 +2,7 @@ package io.agentweave.event;
 
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
+import io.agentweave.auth.CurrentUser;
 import io.agentweave.common.ResourceNotFoundException;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.MediaType;
@@ -41,12 +42,10 @@ public class EventStreamController {
     @GetMapping(value = "/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter streamEvents(
             @PathVariable("id") long taskId,
-            @RequestHeader(value = "X-User-Id", required = false) Long headerUserId,
-            @RequestParam(value = "userId", defaultValue = "1") long paramUserId,
+            @CurrentUser long ownerId,
             @RequestHeader(value = "Last-Event-ID", required = false) String lastEventIdHeader,
             @RequestParam(value = "after", defaultValue = "0") long afterParam
     ) {
-        long ownerId = (headerUserId != null) ? headerUserId : paramUserId;
 
         // 1. 建立流之前先严格校验任务归属权（越权直接返回 404）
         Integer authorized = jdbc.queryForObject("""
@@ -153,7 +152,9 @@ public class EventStreamController {
         safe.put("eventNo", row.eventNo());
         safe.put("leaseVersion", row.leaseVersion());
         safe.put("kind", row.kind());
-        for (String allowedKey : List.of("round", "step", "model", "tool", "output", "answer", "reason", "failures", "evidenceRound")) {
+        for (String allowedKey : List.of(
+                "round", "step", "model", "tool", "target", "thought",
+                "output", "answer", "reason", "failures", "evidenceRound")) {
             if (raw.containsKey(allowedKey) && raw.get(allowedKey) != null) {
                 safe.put(allowedKey, raw.get(allowedKey));
             }

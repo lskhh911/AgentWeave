@@ -6,12 +6,19 @@ import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 import java.util.Map;
 
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
+
+    @ExceptionHandler(UnauthorizedException.class)
+    public ResponseEntity<Map<String, Object>> handleUnauthorized(UnauthorizedException ex) {
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                .body(Map.of("error", "UNAUTHORIZED", "message", ex.getMessage()));
+    }
 
     @ExceptionHandler(ConflictException.class)
     public ResponseEntity<Map<String, Object>> handleConflict(ConflictException ex) {
@@ -25,7 +32,8 @@ public class ApiExceptionHandler {
                 .body(Map.of("error", "NOT_FOUND", "message", ex.getMessage()));
     }
 
-    @ExceptionHandler({IllegalArgumentException.class, MissingRequestHeaderException.class, MethodArgumentNotValidException.class})
+    @ExceptionHandler({IllegalArgumentException.class, MissingRequestHeaderException.class,
+            MethodArgumentNotValidException.class, MaxUploadSizeExceededException.class})
     public ResponseEntity<Map<String, Object>> handleBadRequest(Exception ex) {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .body(Map.of("error", "BAD_REQUEST", "message", ex.getMessage()));

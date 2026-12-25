@@ -6,6 +6,7 @@ import tools.jackson.databind.json.JsonMapper;
 import io.agentweave.engine.EngineEvent;
 import io.agentweave.engine.TaskRequest;
 import io.agentweave.engine.TaskResult;
+import io.agentweave.settings.RuntimeSettingsService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -16,6 +17,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 @Service
 public class ResultWriter {
@@ -24,6 +26,7 @@ public class ResultWriter {
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate txTemplate;
+    private final RuntimeSettingsService runtimeSettingsService;
     private final int leaseDurationSec;
     private final ObjectMapper objectMapper = JsonMapper.builder()
             .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
@@ -32,10 +35,12 @@ public class ResultWriter {
     public ResultWriter(
             JdbcTemplate jdbc,
             TransactionTemplate txTemplate,
+            RuntimeSettingsService runtimeSettingsService,
             @Value("${agentweave.lease.duration-sec:90}") int leaseDurationSec
     ) {
         this.jdbc = jdbc;
         this.txTemplate = txTemplate;
+        this.runtimeSettingsService = runtimeSettingsService;
         this.leaseDurationSec = leaseDurationSec;
     }
 
@@ -58,6 +63,9 @@ public class ResultWriter {
             String question,
             List<TaskRequest.MessageItem> history,
             List<String> attachments,
+            String executionStyle,
+            Long mainEndpointId,
+            List<Long> subEndpointIds,
             String profileId,
             String strategyId,
             List<String> allowedTools,
@@ -86,14 +94,21 @@ public class ResultWriter {
             Long preSessionId = (Long) modes.getFirst()[1];
             Long preRunId = (Long) modes.getFirst()[2];
 
-            // 1. 严格先锁父表
+            // 1. 严格先锁父表并获取任务所属 owner_id
+            long ownerId;
             if ("CHAT".equals(preMode)) {
-                jdbc.queryForList("SELECT id FROM aw_session WHERE id = ? FOR UPDATE", preSessionId);
+                var owners = jdbc.queryForList("SELECT owner_id FROM aw_session WHERE id = ? FOR UPDATE", Long.class, preSessionId);
+                if (owners.isEmpty()) return null;
+                ownerId = owners.getFirst();
             } else {
-                var runStates = jdbc.queryForList("SELECT state FROM aw_run WHERE id = ? FOR UPDATE", String.class, preRunId);
-                if (runStates.isEmpty() || !"ACTIVE".equals(runStates.getFirst())) {
+                var runRows = jdbc.query(
+                        "SELECT owner_id, state FROM aw_run WHERE id = ? FOR UPDATE",
+                        (rs, i) -> new Object[]{rs.getLong("owner_id"), rs.getString("state")},
+                        preRunId);
+                if (runRows.isEmpty() || !"ACTIVE".equals(runRows.getFirst()[1])) {
                     return null;
                 }
+                ownerId = (Long) runRows.getFirst()[0];
             }
 
             // 2. 再锁任务行并核验派发号与状态
@@ -162,7 +177,8 @@ public class ResultWriter {
                     VALUES (?, ?, ?, 'RUNNING')
                     """, taskId, newLeaseVersion, workerId);
 
-            return new ClaimedTask(taskId, h.mode(), h.sessionId(), h.runId(), newLeaseVersion, buildEngineRequest(h, newLeaseVersion));
+            return new ClaimedTask(taskId, h.mode(), h.sessionId(), h.runId(), newLeaseVersion,
+                    buildEngineRequest(h, newLeaseVersion, ownerId));
         });
     }
 
@@ -364,9 +380,16 @@ public class ResultWriter {
                 """, taskId, leaseVersion);
     }
 
-    private TaskRequest buildEngineRequest(TaskHeader h, long leaseVersion) {
+    private TaskRequest buildEngineRequest(TaskHeader h, long leaseVersion, long ownerId) {
         try {
             StoredTaskInput in = objectMapper.readValue(h.inputJson(), StoredTaskInput.class);
+            TaskRequest.RuntimeConfigPayload runtimeCfg = runtimeSettingsService.resolveForExecution(
+                    ownerId, in.executionStyle(), in.mainEndpointId(), in.subEndpointIds()
+            );
+            if (runtimeCfg != null && "CHAT".equals(h.mode()) && h.sessionId() != null) {
+                boolean switched = detectModelSwitchInSession(h.sessionId(), h.id(), in);
+                runtimeCfg = runtimeCfg.withModelSwitched(switched);
+            }
             return new TaskRequest(
                     1, String.valueOf(h.id()), leaseVersion, h.mode(), in.question(),
                     in.history() == null ? List.of() : in.history(),
@@ -376,10 +399,33 @@ public class ResultWriter {
                     in.allowedTools() == null ? List.of() : in.allowedTools(),
                     in.maxRounds() == null ? 4 : in.maxRounds(),
                     in.maxSteps() == null ? 8 : in.maxSteps(),
-                    in.timeoutSec() == null ? 120 : in.timeoutSec()
+                    in.timeoutSec() == null ? 120 : in.timeoutSec(),
+                    runtimeCfg
             );
         } catch (Exception e) {
             throw new IllegalStateException("解析 aw_task.input_json 失败: taskId=" + h.id(), e);
+        }
+    }
+
+    private boolean detectModelSwitchInSession(long sessionId, long currentTaskId, StoredTaskInput cur) {
+        var prevJsonList = jdbc.queryForList("""
+                SELECT input_json
+                FROM aw_task
+                WHERE session_id = ? AND id < ?
+                ORDER BY id DESC
+                LIMIT 1
+                """, String.class, sessionId, currentTaskId);
+        if (prevJsonList.isEmpty()) {
+            return false;
+        }
+        try {
+            StoredTaskInput prev = objectMapper.readValue(prevJsonList.getFirst(), StoredTaskInput.class);
+            String curStyle = cur.executionStyle() == null ? "ORCHESTRA" : cur.executionStyle();
+            String prevStyle = prev.executionStyle() == null ? "ORCHESTRA" : prev.executionStyle();
+            return !Objects.equals(cur.mainEndpointId(), prev.mainEndpointId())
+                    || !curStyle.equalsIgnoreCase(prevStyle);
+        } catch (Exception ignored) {
+            return false;
         }
     }
 

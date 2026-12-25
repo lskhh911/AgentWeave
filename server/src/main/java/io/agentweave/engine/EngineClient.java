@@ -3,6 +3,11 @@ package io.agentweave.engine;
 import java.util.function.Consumer;
 
 public interface EngineClient {
-    // OnProgress 通过回调函数将 EngineEvent 传递给调用者，以便在任务执行过程中提供实时反馈。
+
     TaskResult execute(TaskRequest request, Consumer<EngineEvent> onProgress);
+
+    /**
+     * 尽力通知远程执行引擎中止指定版本的在途执行（离线回放模式下默认无操作）
+     */
+    default void cancel(String taskId, long leaseVersion) {}
 }

@@ -1,5 +1,6 @@
 package io.agentweave.benchmark;
 
+import io.agentweave.auth.CurrentUser;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -18,7 +19,7 @@ public class RunController {
 
     @PostMapping
     public ResponseEntity<BenchmarkService.CreateRunResp> createRun(
-            @RequestHeader(value = "X-User-Id", defaultValue = "1") long ownerId,
+            @CurrentUser long ownerId,
             @RequestHeader("Idempotency-Key") String idemKey,
             @RequestBody BenchmarkService.CreateRunReq req
     ) {
@@ -28,7 +29,7 @@ public class RunController {
 
     @GetMapping("/{id}")
     public BenchmarkService.RunStatusResp getRun(
-            @RequestHeader(value = "X-User-Id", defaultValue = "1") long ownerId,
+            @CurrentUser long ownerId,
             @PathVariable("id") long runId
     ) {
         return benchmarkService.getRunStatus(ownerId, runId);
@@ -36,7 +37,7 @@ public class RunController {
 
     @GetMapping("/{id}/tasks")
     public java.util.List<BenchmarkService.RunTaskItem> listRunTasks(
-            @RequestHeader(value = "X-User-Id", defaultValue = "1") long ownerId,
+            @CurrentUser long ownerId,
             @PathVariable("id") long runId
     ) {
         return benchmarkService.listRunTasks(ownerId, runId);
@@ -44,21 +45,21 @@ public class RunController {
 
     @PostMapping("/{id}/pause")
     public java.util.Map<String, Object> pauseRun(
-            @RequestHeader(value = "X-User-Id", defaultValue = "1") long ownerId,
+            @CurrentUser long ownerId,
             @PathVariable("id") long runId) {
         return benchmarkService.controlRun(ownerId, runId, "PAUSE");
     }
 
     @PostMapping("/{id}/resume")
     public java.util.Map<String, Object> resumeRun(
-            @RequestHeader(value = "X-User-Id", defaultValue = "1") long ownerId,
+            @CurrentUser long ownerId,
             @PathVariable("id") long runId) {
         return benchmarkService.controlRun(ownerId, runId, "RESUME");
     }
 
     @PostMapping("/{id}/cancel")
     public java.util.Map<String, Object> cancelRun(
-            @RequestHeader(value = "X-User-Id", defaultValue = "1") long ownerId,
+            @CurrentUser long ownerId,
             @PathVariable("id") long runId) {
         return benchmarkService.controlRun(ownerId, runId, "CANCEL");
     }

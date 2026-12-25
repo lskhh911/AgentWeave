@@ -9,3 +9,7 @@ application-local.yml
 private-data/
 runtime/
 models/
+.venv/
+engine/.venv/
+__pycache__/
+*.pyc

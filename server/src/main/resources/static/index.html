@@ -4,9 +4,44 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>AgentWeave</title>
-    <link rel="stylesheet" href="/css/app.css" />
+    <link rel="stylesheet" href="/css/app.css?v=20261225v4" />
 </head>
 <body>
+<!-- ================= 账号登录 / 注册层 ================= -->
+<div class="auth-overlay" id="authOverlay">
+    <div class="auth-card">
+        <div class="auth-brand">AgentWeave</div>
+        <h2 class="auth-title" id="authTitle">欢迎回来</h2>
+        <p class="auth-sub" id="authSubtitle">登录你的账号以继续对话</p>
+
+        <div class="auth-error hidden" id="authErrorBox"></div>
+
+        <div class="auth-form">
+            <div class="field">
+                <label>用户名</label>
+                <input id="authUsername" autocomplete="username" placeholder="请输入用户名" onkeydown="if(event.key==='Enter') submitAuthForm()" />
+            </div>
+
+            <div class="field hidden" id="authDisplayField">
+                <label>昵称（选填）</label>
+                <input id="authDisplayName" placeholder="例如 liusunkai" onkeydown="if(event.key==='Enter') submitAuthForm()" />
+            </div>
+
+            <div class="field">
+                <label>密码</label>
+                <input id="authPassword" type="password" autocomplete="current-password" placeholder="请输入密码" onkeydown="if(event.key==='Enter') submitAuthForm()" />
+            </div>
+
+            <button class="auth-submit-btn" id="authSubmitBtn" onclick="submitAuthForm()">继续</button>
+        </div>
+
+        <div class="auth-switch-row">
+            <span id="authSwitchHint">还没有账号？</span>
+            <button class="auth-link-btn" id="authSwitchBtn" onclick="toggleAuthMode()">注册新账号</button>
+        </div>
+    </div>
+</div>
+
 <div class="app-shell">
     <!-- 左侧导航栏 -->
     <aside class="sidebar">
@@ -35,77 +70,150 @@
         </nav>
 
         <div class="sidebar-divider"></div>
-        <div class="history-label">最近</div>
         <div class="session-list" id="sessionList"></div>
+
+        <div class="sidebar-footer" id="sidebarUserWrap">
+            <!-- 点击名字或头像弹出的用户菜单 -->
+            <div class="user-menu-popover hidden" id="userMenuPopover" onclick="event.stopPropagation()">
+                <div class="um-header">
+                    <span class="um-name" id="umHeaderName">用户</span>
+                    <span class="um-handle" id="umHeaderHandle">@user</span>
+                </div>
+                <div class="um-divider"></div>
+                <button type="button" class="um-item" onclick="openSettingsFromUserMenu()">
+                    <span class="um-item-left">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+                            <circle cx="12" cy="12" r="3"/>
+                            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+                        </svg>
+                        <span>模型与工具设置</span>
+                    </span>
+                    <span class="cfg-badge" id="sidebarCfgBadge">待配置</span>
+                </button>
+                <div class="um-divider"></div>
+                <button type="button" class="um-item danger" onclick="handleLogout()">
+                    <span class="um-item-left">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+                            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+                            <polyline points="16 17 21 12 16 7"/>
+                            <line x1="21" y1="12" x2="9" y2="12"/>
+                        </svg>
+                        <span>退出登录</span>
+                    </span>
+                </button>
+            </div>
+
+            <button type="button" class="user-profile-btn" id="userProfileBtn" onclick="toggleUserMenuPopover(event)">
+                <div class="user-meta">
+                    <span class="user-avatar" id="userAvatar">U</span>
+                    <div class="user-names">
+                        <span class="u-display" id="userDisplayName">未登录</span>
+                        <span class="u-handle" id="userHandle">@guest</span>
+                    </div>
+                </div>
+                <span class="user-more-icon">⋯</span>
+            </button>
+        </div>
     </aside>
 
     <!-- 右侧主工作区 -->
     <main class="workspace">
         <!-- ================= 对话工作区 ================= -->
         <section id="chatSection" class="chat-section is-empty">
-            <!-- 顶部栏：仅在已有对话后显示标题与「对话 / 执行轨迹」切换按钮 -->
+            <!-- 顶部栏：仅干净展示当前会话标题 -->
             <div class="main-topbar" id="chatTopbar">
                 <div class="current-title" id="currentSessionTitle">新聊天</div>
-                <div class="view-switch">
-                    <button class="switch-btn active" id="tabChatBtn" onclick="setChatSubView('conversation')">对话</button>
-                    <button class="switch-btn" id="tabTraceBtn" onclick="setChatSubView('trace')">
-                        <span>执行轨迹</span>
-                        <span class="live-dot hidden" id="traceLiveDot"></span>
-                        <span class="step-count hidden" id="traceStepCount"></span>
-                    </button>
-                </div>
-                <div class="topbar-spacer"></div>
             </div>
 
-            <!-- 子视图 A：纯净对话流 -->
+            <!-- 纯净对话流（含 DeepSeek 风格动态思考过程 + 左侧中间短长条轮次导航） -->
             <div class="conversation-pane" id="conversationPane">
+                <!-- 左侧中间：多轮对话短长条快速跳转栏 + 悬浮预览卡 -->
+                <div class="turn-jump-rail hidden" id="turnJumpRail"></div>
+                <div class="turn-jump-preview hidden" id="turnJumpPreview"></div>
+
                 <div class="empty-hero" id="emptyHero">
                     <h1><span id="heroTypingText"></span><span class="typing-caret" id="heroCaret"></span></h1>
                 </div>
 
                 <div class="message-stream" id="messageStream"></div>
 
-                <!-- 输入区：空状态时紧贴标题居中，进入对话后固定在底部 -->
+                <!-- 输入区：支持受控附件上传 (+)、单模型/Orchestra 模式切换与主子模型选择 -->
                 <div class="composer-wrap">
-                    <div class="composer-pill">
-                        <input
-                                id="promptInput"
-                                type="text"
-                                autocomplete="off"
-                                placeholder="询问 AgentWeave"
-                                onkeydown="if(event.key === 'Enter') handleSend()"
-                        />
-                        <button class="send-circle" id="sendBtn" onclick="handleSend()" aria-label="发送">
-                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4">
-                                <path d="M12 19V5" stroke-linecap="round"/>
-                                <path d="m6 11 6-6 6 6" stroke-linecap="round" stroke-linejoin="round"/>
-                            </svg>
-                        </button>
+                    <div class="composer-box">
+                        <div class="attachment-Tray hidden" id="attachmentTray"></div>
+                        <div class="composer-row">
+                            <input
+                                    id="promptInput"
+                                    type="text"
+                                    autocomplete="off"
+                                    placeholder="询问 AgentWeave（支持底部切换单一模型直答或 Orchestra 多智能体编排）"
+                                    onkeydown="if(event.key === 'Enter') handleSend()"
+                            />
+                        </div>
+                        <div class="composer-toolbar">
+                            <div class="composer-tools-left">
+                                <input
+                                        id="fileInput"
+                                        type="file"
+                                        multiple
+                                        class="hidden"
+                                        onchange="handleFilesSelected(event)"
+                                />
+                                <button class="attach-btn" id="attachBtn" onclick="document.getElementById('fileInput').click()" title="上传附件 (最大 5MB)">
+                                    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2">
+                                        <path d="M12 5v14M5 12h14" stroke-linecap="round"/>
+                                    </svg>
+                                </button>
+
+                                <!-- 单一模型 vs Orchestra 编排 切换胶囊 -->
+                                <div class="exec-mode-switch" role="group" aria-label="回答模式">
+                                    <button type="button" class="exec-mode-btn" id="modeSingleBtn" onclick="setChatExecStyle('SINGLE')">单一模型</button>
+                                    <button type="button" class="exec-mode-btn active" id="modeOrchestraBtn" onclick="setChatExecStyle('ORCHESTRA')">Orchestra 编排</button>
+                                </div>
+
+                                <!-- 模型选择器（单击弹出已导入的 API / ACP 模型列表） -->
+                                <div class="model-picker-wrap" id="composerModelWrap">
+                                    <button type="button" class="model-picker-btn" id="composerModelBtn" onclick="toggleComposerModelPopover(event)">
+                                        <span class="mp-dot" id="composerModelDot"></span>
+                                        <span class="mp-label" id="composerModelLabel">加载模型配置…</span>
+                                        <span class="mp-caret">▾</span>
+                                    </button>
+
+                                    <div class="model-popover hidden" id="composerModelPopover" onclick="event.stopPropagation()">
+                                        <div class="model-popover-body" id="composerModelPopoverBody"></div>
+                                        <div class="model-popover-footer">
+                                            <button type="button" class="mp-manage-btn" onclick="openSettingsModalFromPopover()">
+                                                + 导入 / 管理 API 与 ACP 模型
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <button class="send-circle" id="sendBtn" onclick="handleSend()" aria-label="发送">
+                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4">
+                                    <path d="M12 19V5" stroke-linecap="round"/>
+                                    <path d="m6 11 6-6 6 6" stroke-linecap="round" stroke-linejoin="round"/>
+                                </svg>
+                            </button>
+                        </div>
                     </div>
 
                     <!-- 空状态快捷建议 -->
                     <div class="suggestions" id="quickSuggestions">
+                        <button class="suggestion-row" onclick="quickFill('帮我搜索一下 Java 21 虚拟线程对应的 JEP 编号，并用要点列出核心优势')">
+                            <span class="s-icon">✦</span>
+                            <span>搜索 Java 21 虚拟线程 JEP 编号，体验实时思考过程与联网检索</span>
+                        </button>
                         <button class="suggestion-row" onclick="quickFill('计算 12、18、20 的总和')">
                             <span class="s-icon">∑</span>
-                            <span>计算 12、18、20 的总和</span>
-                        </button>
-                        <button class="suggestion-row" onclick="quickFill('再加 8 呢')">
-                            <span class="s-icon">↻</span>
-                            <span>测试无上下文时直接追问“再加 8 呢”</span>
+                            <span>计算 12、18、20 的总和，随后测试多轮上下文追问</span>
                         </button>
                         <button class="suggestion-row" onclick="switchSection('benchmark')">
                             <span class="s-icon">◈</span>
-                            <span>前往评测批次，验证标准答案隔离与自动打分</span>
+                            <span>前往评测批次，查看批量任务并发评测与自动打分</span>
                         </button>
                     </div>
-                </div>
-            </div>
-
-            <!-- 子视图 B：执行轨迹（点顶部切换按钮才展示） -->
-            <div class="trace-pane hidden" id="tracePane">
-                <div class="trace-container">
-                    <div class="turn-tabs" id="turnTabs"></div>
-                    <div class="timeline" id="chatTimeline"></div>
                 </div>
             </div>
         </section>
@@ -140,7 +248,7 @@
                         <div class="divider-v"></div>
                         <div class="field small">
                             <label>批次号</label>
-                            <input id="runIdInput" value="2" />
+                            <input id="runIdInput" value="7" />
                         </div>
                         <button class="ghost-btn" onclick="loadBenchmarkRun()">刷新</button>
                     </div>
@@ -174,6 +282,135 @@
     </main>
 </div>
 
-<script src="/js/app.js"></script>
+<!-- ================= 模型与工具动态配置弹窗 ================= -->
+<div class="modal-backdrop hidden" id="settingsModal" onclick="if(event.target===this) closeSettingsModal()">
+    <div class="modal-panel">
+        <div class="modal-header">
+            <div>
+                <h2>模型与工具设置</h2>
+                <p class="modal-sub">管理你的 API / 本地 ACP 模型供应商与联网工具配置</p>
+            </div>
+            <button class="modal-close" onclick="closeSettingsModal()">&times;</button>
+        </div>
+
+        <div class="modal-tabs">
+            <button class="m-tab active" id="mTabModels" onclick="switchSettingsTab('models')">模型与异构角色</button>
+            <button class="m-tab" id="mTabTools" onclick="switchSettingsTab('tools')">工具 API 与代理</button>
+            <button class="m-tab" id="mTabImport" onclick="switchSettingsTab('import')">JSON 批量导入</button>
+        </div>
+
+        <!-- Tab 1: 模型添加与角色绑定 -->
+        <div class="modal-body" id="sPaneModels">
+            <div class="preset-bar">
+                <span class="preset-label">快速填入模板：</span>
+                <button class="preset-chip acp-chip" onclick="applyProviderPreset('agy')">Antigravity ACP (本地)</button>
+                <button class="preset-chip acp-chip" onclick="applyProviderPreset('codex')">Codex ACP (本地)</button>
+                <button class="preset-chip" onclick="applyProviderPreset('deepseek')">DeepSeek 官方</button>
+                <button class="preset-chip" onclick="applyProviderPreset('qwen')">阿里云百炼 Qwen</button>
+                <button class="preset-chip" onclick="applyProviderPreset('siliconflow')">硅基流动</button>
+                <button class="preset-chip" onclick="applyProviderPreset('glm')">智谱 GLM</button>
+                <button class="preset-chip" onclick="applyProviderPreset('openrouter')">OpenRouter</button>
+                <button class="preset-chip" onclick="applyProviderPreset('ollama')">本地 Ollama</button>
+                <button class="preset-chip" onclick="applyProviderPreset('bupt')">北邮网关</button>
+            </div>
+
+            <div class="add-model-box">
+                <div class="form-grid-2">
+                    <div class="field">
+                        <label>供应商名称</label>
+                        <input id="mProviderInput" placeholder="例如 DeepSeek / Antigravity ACP" />
+                    </div>
+                    <div class="field">
+                        <label>模型 ID</label>
+                        <input id="mModelIdInput" placeholder="例如 deepseek-chat / gemini-2.5-pro" />
+                    </div>
+                    <div class="field">
+                        <label>Base URL 或 ACP 协议地址</label>
+                        <input id="mBaseUrlInput" placeholder="https://api.deepseek.com/v1 或 acp://agy" />
+                    </div>
+                    <div class="field">
+                        <label>API Key（本地 Ollama / ACP 免填）</label>
+                        <input id="mApiKeyInput" type="password" placeholder="sk-...（ACP 或本地模型留空即可）" />
+                    </div>
+                </div>
+                <div class="add-model-actions">
+                    <label class="vision-check">
+                        <input type="checkbox" id="mVisionCheck" />
+                        <span>该模型支持图像视觉输入 (Vision)</span>
+                    </label>
+                    <div class="act-right">
+                        <span class="test-feedback" id="draftTestFeedback"></span>
+                        <button class="ghost-btn" onclick="testDraftModel()">测试连通性</button>
+                        <button class="primary-btn" onclick="addModelEndpoint()">+ 添加模型</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="role-section-head">
+                <span>已导入模型池（请指定 1 个主代理大脑，并勾选 1~N 个模型组成异构子代理池）</span>
+            </div>
+            <div class="model-pool-list" id="modelPoolList"></div>
+        </div>
+
+        <!-- Tab 2: 工具 API 与网络代理 -->
+        <div class="modal-body hidden" id="sPaneTools">
+            <div class="tool-cfg-card">
+                <div class="tool-cfg-head">
+                    <strong>联网搜索工具 (GoogleSearchAction)</strong>
+                    <span class="mode-tag" id="serperStatusTag">DuckDuckGo + Wikipedia 免 Key 兜底</span>
+                </div>
+                <p class="tool-desc">选填 Serper API Key（google.serper.dev）；未配置时自动降级使用免 Key 的 DuckDuckGo HTML + Wikipedia 搜索。</p>
+                <div class="tool-input-row">
+                    <input id="tSerperInput" type="password" placeholder="输入新的 Serper API Key（留空保持现状）" />
+                    <button class="ghost-btn" onclick="clearToolKey('serper')">恢复免 Key 兜底</button>
+                </div>
+            </div>
+
+            <div class="tool-cfg-card">
+                <div class="tool-cfg-head">
+                    <strong>网页正文读取工具 (ExtractUrlContentAction)</strong>
+                    <span class="mode-tag" id="jinaStatusTag">本地 Trafilatura 正文提取</span>
+                </div>
+                <p class="tool-desc">默认使用本地 Python Trafilatura 提取网页正文（零外部工具费用）；选填 Jina Reader Key 可增强动态网页抓取。</p>
+                <div class="tool-input-row">
+                    <input id="tJinaInput" type="password" placeholder="输入新的 Jina API Key（留空保持现状）" />
+                    <button class="ghost-btn" onclick="clearToolKey('jina')">恢复本地提取</button>
+                </div>
+            </div>
+
+            <div class="tool-cfg-card">
+                <div class="tool-cfg-head">
+                    <strong>HTTP / HTTPS 出站代理（可选）</strong>
+                </div>
+                <p class="tool-desc">用于访问海外模型或外网搜索；国内模型域名（DeepSeek / 阿里云 / 硅基流动 / 本地地址）会自动绕过代理直连。</p>
+                <div class="tool-input-row">
+                    <input id="tProxyInput" placeholder="例如 http://127.0.0.1:7890（不需要请留空）" />
+                </div>
+            </div>
+
+            <div style="display:flex;justify-content:flex-end;align-items:center;gap:12px;margin-top:6px">
+                <span class="test-feedback" id="toolSaveFeedback"></span>
+                <button class="primary-btn" onclick="saveToolSettings()">保存工具与网络配置</button>
+            </div>
+        </div>
+
+        <!-- Tab 3: JSON 一键批量导入 -->
+        <div class="modal-body hidden" id="sPaneImport">
+            <p class="tool-desc" style="margin-bottom:10px">
+                直接粘贴 JSON 一次性导入多个异构模型供应商与工具密钥（<code>assignRole</code> 可填 <code>"main"</code>、<code>"sub"</code>、<code>"both"</code> 或 <code>"vision"</code>）：
+            </p>
+            <textarea id="bulkJsonTextarea" class="json-area" spellcheck="false"></textarea>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px">
+                <button class="ghost-btn" onclick="fillSampleImportJson()">填入示例模板</button>
+                <div style="display:flex;align-items:center;gap:12px">
+                    <span class="test-feedback" id="importFeedback"></span>
+                    <button class="primary-btn" onclick="runBulkImport()">执行批量导入</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script src="/js/app.js?v=20261225v4"></script>
 </body>
 </html>

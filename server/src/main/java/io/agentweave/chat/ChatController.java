@@ -1,5 +1,6 @@
 package io.agentweave.chat;
 
+import io.agentweave.auth.CurrentUser;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -20,7 +21,7 @@ public class ChatController {
 
     @PostMapping
     public ResponseEntity<ChatService.CreateSessionResp> createSession(
-            @RequestHeader(value = "X-User-Id", defaultValue = "1") long ownerId,
+            @CurrentUser long ownerId,
             @RequestHeader("Idempotency-Key") String idemKey,
             @RequestBody ChatService.CreateSessionReq req
     ) {
@@ -30,7 +31,7 @@ public class ChatController {
 
     @PostMapping("/{id}/messages")
     public ResponseEntity<ChatService.SendMessageResp> sendMessage(
-            @RequestHeader(value = "X-User-Id", defaultValue = "1") long ownerId,
+            @CurrentUser long ownerId,
             @RequestHeader("Idempotency-Key") String idemKey,
             @PathVariable("id") long sessionId,
             @RequestBody ChatService.SendMessageReq req
@@ -41,7 +42,7 @@ public class ChatController {
 
     @GetMapping("/{id}/messages")
     public List<ChatService.MessageView> listMessages(
-            @RequestHeader(value = "X-User-Id", defaultValue = "1") long ownerId,
+            @CurrentUser long ownerId,
             @PathVariable("id") long sessionId,
             @RequestParam(value = "afterSeq", defaultValue = "0") long afterSeq,
             @RequestParam(value = "limit", defaultValue = "50") int limit
@@ -51,7 +52,7 @@ public class ChatController {
 
     @GetMapping
     public List<ChatService.SessionSummary> listSessions(
-            @RequestHeader(value = "X-User-Id", defaultValue = "1") long ownerId
+            @CurrentUser long ownerId
     ) {
         return chatService.listSessions(ownerId);
     }

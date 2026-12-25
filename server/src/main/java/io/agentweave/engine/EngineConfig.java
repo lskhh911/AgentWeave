@@ -19,4 +19,12 @@ public class EngineConfig {
     ) {
         return new ReplayEngineClient(Path.of(chatFixture), Path.of(benchFixture), new ObjectMapper());
     }
+
+    @Bean
+    @ConditionalOnProperty(name = "agentweave.engine.mode", havingValue = "http")
+    public EngineClient httpEngineClient(
+            @Value("${agentweave.engine.base-url:http://127.0.0.1:8001}") String baseUrl
+    ) {
+        return new HttpEngineClient(baseUrl, new ObjectMapper());
+    }
 }

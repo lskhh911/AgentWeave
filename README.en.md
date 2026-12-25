@@ -235,17 +235,6 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8080/api/v1/sessions' -Method Post `
   -Body '{"title":"Expense Check"}'
 ```
 
----
-
-## Roadmap
-
-- [x] **M0 · Contracts & Replay Engine**: Cross-service schemas, `ReplayEngineClient`, and unit tests for truncated streams & sequence conflicts
-- [x] **M1 · Core Schema & Dual Ingress**: Flyway `V1` (10 tables), `IdempotencyService`, and atomic task creation for Chat & Benchmark
-- [x] **M2 · Reliable Dispatch & Scoring**: `OutboxPublisher`, manual-ACK RabbitMQ consumer, `ResultWriter` fencing checks, and strict scoring
-- [x] **M3 · Live Event Stream & Memory**: Cursor-based SSE (`Last-Event-ID`), versioned Redis context cache, and inspection web UI
-- [x] **M4 · Multi-Worker Concurrency**: `V2` shared slots, `LeaseReaper` failover, stale-write rejection, task/run controls, and Redis Lua rate limiting
-- [ ] **M5 · Python Engine Integration**: Extract shared `AOrchestra` orchestration loop, FastAPI NDJSON microservice endpoint, and `HttpEngineClient`
-- [ ] **M6 · Baseline Reconciliation & Chaos Tests**: Controlled attachments/export, reconcile 4×165 historical GAIA runs, and publish throughput / fault-injection metrics
 
 ---
 

@@ -1,5 +1,6 @@
 package io.agentweave.task;
 
+import io.agentweave.auth.CurrentUser;
 import io.agentweave.common.ResourceNotFoundException;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -38,7 +39,7 @@ public class TaskController {
 
     @GetMapping("/{id}")
     public TaskView getTask(
-            @RequestHeader(value = "X-User-Id", defaultValue = "1") long ownerId,
+            @CurrentUser long ownerId,
             @PathVariable("id") long taskId
     ) {
         var rows = jdbc.query("""
@@ -76,7 +77,7 @@ public class TaskController {
 
     @PostMapping("/{id}/cancel")
     public Map<String, Object> cancelTask(
-            @RequestHeader(value = "X-User-Id", defaultValue = "1") long ownerId,
+            @CurrentUser long ownerId,
             @PathVariable("id") long taskId
     ) {
         return txTemplate.execute(status -> {

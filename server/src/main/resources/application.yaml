@@ -2,6 +2,10 @@ server:
   address: 127.0.0.1
   port: 8080
 spring:
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
   datasource:
     url: jdbc:mysql://127.0.0.1:13306/agentweave?connectionTimeZone=UTC
     username: aw
@@ -37,3 +41,6 @@ agentweave:
     base-url: http://127.0.0.1:8001
   datasets:
     demo-sum-v1: ../fixtures/demo-sum-v1.jsonl
+  attachments:
+    storage-dir: ../private-data/uploads
+    max-bytes: 5242880

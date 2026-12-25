@@ -1,5 +1,6 @@
 package io.agentweave.engine;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -8,6 +9,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.file.Path;
 import java.util.Map;
 
+@JsonIgnoreProperties(ignoreUnknown = true)
 public record EngineEvent(
         long seq,
         String type,
